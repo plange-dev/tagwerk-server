@@ -66,6 +66,13 @@ Update: `sudo tagwerk-update`. Ein **fertiges SD-Karten-Image** für den Raspber
 
 Weitere Benutzer (z. B. Familie) legst du in der Verwaltung an – jeder sieht nur seine eigenen Daten.
 
+## Deinstallieren
+| Installiert mit | So entfernst du es |
+|---|---|
+| **Proxmox-LXC** | Ganzen Container löschen (auf dem Host): `pct stop <ID> && pct destroy <ID>` – **löscht auch alle Daten**. Oder nur das Programm: im Container `tagwerk-uninstall` |
+| **Debian / Raspberry Pi** | `sudo tagwerk-uninstall` – fragt, ob die Daten bleiben sollen (Standard: ja). Vor dem Löschen der Daten wird eine Sicherung in `/root` angelegt |
+| **Docker** | `docker compose down` · Daten: Ordner `./data` löschen · Image: `docker image rm ghcr.io/plange-dev/tagwerk-server` |
+
 ## Einstellungen
 | Variable | Standard | Bedeutung |
 |---|---|---|

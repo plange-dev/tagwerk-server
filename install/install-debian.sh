@@ -107,6 +107,12 @@ curl -fsSL --retry 3 -o "\$T" https://raw.githubusercontent.com/${REPO}/${REF}/i
 NONINTERACTIVE=1 TAGWERK_REPO='${REPO}' TAGWERK_REF='${REF}' bash "\$T"; rc=\$?; rm -f "\$T"; exit \$rc
 EOF
 chmod +x /usr/local/bin/tagwerk-update
+cat >/usr/local/bin/tagwerk-uninstall <<EOF
+#!/usr/bin/env bash
+# Tagwerk Server deinstallieren (fragt, ob die Daten bleiben sollen)
+T=\$(mktemp); curl -fsSL --retry 3 -o "\$T" https://raw.githubusercontent.com/${REPO}/${REF}/install/uninstall.sh && bash "\$T"; rc=\$?; rm -f "\$T"; exit \$rc
+EOF
+chmod +x /usr/local/bin/tagwerk-uninstall
 # wie bei den Proxmox-Community-Scripts: „update“ im Container
 [ -e /usr/bin/update ] || ln -s /usr/local/bin/tagwerk-update /usr/bin/update
 
