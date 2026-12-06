@@ -13,12 +13,16 @@ import segno
 from radicale import Application as RadicaleApp
 from radicale import config as rconfig
 
-from . import __version__
+from . import __channel__, __version__
 from .store import Store, local_ips
 
 DAV_METHODS = "GET, HEAD, POST, PUT, DELETE, OPTIONS, PROPFIND, PROPPATCH, REPORT, MKCOL, MKCALENDAR, MOVE, COPY"
 DAV_HEADERS = "Authorization, Content-Type, Depth, If-Match, If-None-Match, Prefer, Destination, Overwrite"
 SESSION_TTL = 12 * 3600
+
+
+def ver_label():
+    return __version__ + {"nightly": " · Nightly", "dev": " · Entwicklung"}.get(__channel__, "")
 
 
 def esc(x):
@@ -374,7 +378,7 @@ select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:1
 def layout(title, body):
     return f"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)} – Tagwerk Server</title><style>{CSS}</style></head><body><main>{body}
-<p class="muted" style="margin-top:30px">Tagwerk Server {esc(__version__)} · <a href="https://github.com/plange-dev/tagwerk-server" style="color:var(--accent)">github.com/plange-dev/tagwerk-server</a></p></main></body></html>"""
+<p class="muted" style="margin-top:30px">Tagwerk Server {esc(ver_label())} · <a href="https://github.com/plange-dev/tagwerk-server" style="color:var(--accent)">github.com/plange-dev/tagwerk-server</a></p></main></body></html>"""
 
 
 def page_setup(app, err="", f=None):
@@ -475,7 +479,7 @@ def page_dashboard(app, environ, me, msg, err):
 <label style="font-weight:400"><input type="checkbox" name="admin" value="1"> darf den Server verwalten (Admin)</label><p></p><button>Anlegen</button></form></details></div>
 <div class="card"><h2>Erlaubte Web-Adressen (PC-Version)</h2><p class="muted" style="margin-top:0">Von diesen Adressen darf die Tagwerk-Web-App im Browser auf den Server zugreifen (eine pro Zeile).</p>
 <form method="post">{hidden}<input type="hidden" name="act" value="cors"><textarea name="origins">{esc(chr(10).join(st.cfg.get('cors_origins', [])))}</textarea><p></p><button class="ghost">Speichern</button></form></div>
-<div class="card"><h2>Info</h2><div class="muted">Version {esc(__version__)} · Daten in <code>{esc(st.dir)}</code></div></div>"""
+<div class="card"><h2>Info</h2><div class="muted">Version {esc(ver_label())} · Daten in <code>{esc(st.dir)}</code></div></div>"""
 
     body = f"""<div class="top"><div><h1>Tag<em>werk</em> Server</h1><p class="sub">Angemeldet als {esc(me)}{' · Administrator' if is_admin else ''}</p></div><a class="btn ghost" href="/admin/logout">Abmelden</a></div>
 {f'<div class="msg ok">{esc(msg)}</div>' if msg else ''}{f'<div class="msg err">{esc(err)}</div>' if err else ''}

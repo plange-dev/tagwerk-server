@@ -59,6 +59,18 @@ sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/plange-dev/tagwerk-
 ```
 Update: `sudo tagwerk-update`. Ein **fertiges SD-Karten-Image** für den Raspberry Pi Imager folgt.
 
+## Versionen: Stabil und Nightly
+Wie bei der App gibt es zwei Kanäle mit eigenen Versionsnummern:
+
+| Kanal | Branch | Releases | Docker |
+|---|---|---|---|
+| **Stabil** (Standard) | `main` | `v0.4.N` | `ghcr.io/plange-dev/tagwerk-server:latest` |
+| **Nightly** (Testversion) | `nightly` | `nightly-0.4.N` (Vorab-Release) | `ghcr.io/plange-dev/tagwerk-server:nightly` |
+
+Die stabile Version ist nie neuer als die neueste Nightly. Den Kanal wählst du bei der Installation
+(„Anpassen“ bzw. Tagwerk-Einstellungen im Proxmox-Menü). `update` bleibt im gewählten Kanal; wechseln mit
+`TAGWERK_CHANNEL=nightly update` bzw. `TAGWERK_CHANNEL=main update`.
+
 ## Einrichten
 1. Im Browser `https://<IP>:5232/admin/` öffnen und die Zertifikats-Warnung einmal bestätigen.
 2. Einrichtungscode eingeben, Administrator anlegen.

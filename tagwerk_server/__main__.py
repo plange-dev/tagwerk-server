@@ -6,7 +6,7 @@ import sys
 from cheroot import wsgi
 from cheroot.ssl.builtin import BuiltinSSLAdapter
 
-from . import __version__
+from . import __channel__, __version__
 from .app import App
 from .store import local_ips
 
@@ -54,7 +54,7 @@ def main():
     if not a.no_tls:
         server.ssl_adapter = BuiltinSSLAdapter(app.store.cert, app.store.key)
 
-    print(f"Tagwerk Server {__version__} läuft auf Port {a.port} ({scheme})", flush=True)
+    print(f"Tagwerk Server {__version__}{' (Nightly)' if __channel__ == 'nightly' else ''} läuft auf Port {a.port} ({scheme})", flush=True)
     for ip in local_ips() or ["localhost"]:
         print(f"  Verwaltung: {scheme}://{ip}:{a.port}/admin/", flush=True)
     fp = app.store.fingerprint()

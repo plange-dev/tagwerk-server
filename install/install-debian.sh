@@ -9,7 +9,6 @@
 set -Eeuo pipefail
 
 REPO="${TAGWERK_REPO:-plange-dev/tagwerk-server}"
-REF="${TAGWERK_REF:-main}"
 APP_DIR=/opt/tagwerk-server
 DATA_DIR=/var/lib/tagwerk
 UNIT=/etc/systemd/system/tagwerk-server.service
@@ -24,13 +23,17 @@ command -v apt-get >/dev/null || die "Dieses Skript braucht Debian, Ubuntu oder 
 # Nicht direkt auf dem Proxmox-Host installieren – dafür gibt es das LXC-Skript
 if { command -v pveversion >/dev/null || [ -d /etc/pve ]; } && [ -z "${TAGWERK_ALLOW_PVE:-}" ]; then
   die "Das ist ein Proxmox-Host. Bitte nicht hier installieren, sondern einen Container anlegen lassen:
-     bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/${REPO}/${REF}/install/proxmox-lxc.sh)\""
+     bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install/proxmox-lxc.sh)\""
 fi
 
 UPDATE=0; [ -x "$APP_DIR/venv/bin/tagwerk-server" ] && UPDATE=1
 # vorhandenen Port beibehalten
 if [ -f "$UNIT" ] && [ -z "${TW_PORT:-}" ]; then TW_PORT=$(grep -oP 'TAGWERK_PORT=\K[0-9]+' "$UNIT" || true); fi
 if [ -f "$UNIT" ] && [ -z "${TW_TLS:-}" ]; then TW_TLS=$(grep -oP 'TAGWERK_TLS=\K[01]' "$UNIT" || true); fi
+# Kanal: main = stabile Releases, nightly = Testversionen (wie bei der App)
+if [ -f "$UNIT" ] && [ -z "${TAGWERK_CHANNEL:-}" ]; then TAGWERK_CHANNEL=$(grep -oP 'TAGWERK_CHANNEL=\K[a-z]+' "$UNIT" || true); fi
+TW_CHANNEL="${TAGWERK_CHANNEL:-main}"
+case "$TW_CHANNEL" in main|nightly) ;; *) die "Unbekannter Kanal: $TW_CHANNEL (main oder nightly)";; esac
 TW_PORT="${TW_PORT:-5232}"; TW_TLS="${TW_TLS:-1}"
 TW_ADMIN="${TW_ADMIN:-}"; TW_PASS="${TW_PASS:-}"; TW_TS="${TW_TS:-no}"; TW_TSKEY="${TW_TSKEY:-}"
 TW_HOSTNAME="${TW_HOSTNAME:-$(hostname)}"
@@ -46,7 +49,9 @@ if [ "$INTERACTIVE" = 1 ] && [ "$UPDATE" = 0 ]; then
   a_pw(){ whiptail --backtitle "$BT" --title "$1" --passwordbox "$2" 12 $W 3>&1 1>&2 2>&3 || die "Abgebrochen."; }
   a_yn(){ whiptail --backtitle "$BT" --title "$1" --yes-button "Ja" --no-button "Nein" ${3:+--defaultno} --yesno "$2" 12 $W; }
   if whiptail --backtitle "$BT" --title "Tagwerk Server" --yes-button "Standard" --no-button "Anpassen" \
-      --yesno "Mit Standard-Einstellungen installieren?\n\nPort $TW_PORT · HTTPS · Administrator später im Browser · ohne VPN" 12 $W; then :; else
+      --yesno "Mit Standard-Einstellungen installieren?\n\nStabile Version · Port $TW_PORT · HTTPS · Administrator später im Browser · ohne VPN" 12 $W; then :; else
+    TW_CHANNEL=$(whiptail --backtitle "$BT" --title "Version" --default-item "$TW_CHANNEL" --menu "Welche Version soll installiert werden?" 14 $W 2 \
+      main "Stabil (empfohlen)" nightly "Nightly – neueste Testversion" 3>&1 1>&2 2>&3) || die "Abgebrochen."
     TW_PORT=$(a_in "Port" "Port des Servers:" "$TW_PORT"); [[ "$TW_PORT" =~ ^[0-9]+$ ]] || die "Ungültiger Port."
     if a_yn "HTTPS" "HTTPS mit selbst erstelltem Zertifikat einschalten? (empfohlen)"; then TW_TLS=1; else TW_TLS=0; fi
     if a_yn "Administrator" "Administrator jetzt hier anlegen?\n\nNein = später im Browser mit dem Einrichtungscode."; then
@@ -73,8 +78,32 @@ mkdir -p "$APP_DIR" "$DATA_DIR"; chown tagwerk:tagwerk "$DATA_DIR"; chmod 750 "$
 if [ "$UPDATE" = 1 ]; then msg_info "Aktualisiere Tagwerk Server"; else msg_info "Installiere Tagwerk Server"; fi
 [ -d "$APP_DIR/venv" ] || python3 -m venv "$APP_DIR/venv"
 "$APP_DIR/venv/bin/pip" install -q --upgrade pip
-"$APP_DIR/venv/bin/pip" install -q --upgrade "https://github.com/${REPO}/archive/refs/heads/${REF}.tar.gz"
-VER=$("$APP_DIR/venv/bin/python" -c 'import tagwerk_server;print(tagwerk_server.__version__)')
+# Paket aus dem passenden GitHub-Release (stabil oder Nightly); notfalls direkt vom Branch
+release_wheel(){
+  curl -fsSL --connect-timeout 10 --max-time 30 "https://api.github.com/repos/${REPO}/releases?per_page=30" 2>/dev/null | python3 -c '
+import json, sys
+ch = sys.argv[1]
+try:
+    rels = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for r in rels:
+    t = r.get("tag_name", "")
+    if r.get("draft") or (ch == "main" and (r.get("prerelease") or not t.startswith("v"))) or (ch == "nightly" and not t.startswith("nightly-")):
+        continue
+    for a in r.get("assets", []):
+        if a["name"].endswith(".whl"):
+            print(a["browser_download_url"]); sys.exit(0)
+' "$1" || true; }
+WHL=$(release_wheel "$TW_CHANNEL")
+if [ -n "$WHL" ]; then
+  "$APP_DIR/venv/bin/pip" install -q --upgrade "$WHL"
+  "$APP_DIR/venv/bin/pip" install -q --force-reinstall --no-deps "$WHL"
+else
+  printf '   (kein Release gefunden – installiere direkt vom Branch %s)\n' "$TW_CHANNEL"
+  "$APP_DIR/venv/bin/pip" install -q --upgrade "https://github.com/${REPO}/archive/refs/heads/${TW_CHANNEL}.tar.gz"
+fi
+VER=$("$APP_DIR/venv/bin/python" -c 'import tagwerk_server as t;print(t.__version__+(" (Nightly)" if getattr(t,"__channel__","")=="nightly" else ""))')
 msg_ok "Tagwerk Server $VER"
 
 cat >"$UNIT" <<EOF
@@ -89,6 +118,7 @@ Group=tagwerk
 Environment=TAGWERK_DATA=${DATA_DIR}
 Environment=TAGWERK_PORT=${TW_PORT}
 Environment=TAGWERK_TLS=${TW_TLS}
+Environment=TAGWERK_CHANNEL=${TW_CHANNEL}
 ExecStart=${APP_DIR}/venv/bin/tagwerk-server
 Restart=on-failure
 RestartSec=3
@@ -108,14 +138,14 @@ cat >/usr/local/bin/tagwerk-update <<EOF
 # Tagwerk Server aktualisieren (Daten bleiben erhalten)
 set -e
 T=\$(mktemp)
-curl -fsSL --retry 3 -o "\$T" https://raw.githubusercontent.com/${REPO}/${REF}/install/install-debian.sh
-NONINTERACTIVE=1 TAGWERK_REPO='${REPO}' TAGWERK_REF='${REF}' bash "\$T"; rc=\$?; rm -f "\$T"; exit \$rc
+curl -fsSL --retry 3 -o "\$T" https://raw.githubusercontent.com/${REPO}/${TW_CHANNEL}/install/install-debian.sh
+NONINTERACTIVE=1 TAGWERK_REPO='${REPO}' bash "\$T"; rc=\$?; rm -f "\$T"; exit \$rc
 EOF
 chmod +x /usr/local/bin/tagwerk-update
 cat >/usr/local/bin/tagwerk-uninstall <<EOF
 #!/usr/bin/env bash
 # Tagwerk Server deinstallieren (fragt, ob die Daten bleiben sollen)
-T=\$(mktemp); curl -fsSL --retry 3 -o "\$T" https://raw.githubusercontent.com/${REPO}/${REF}/install/uninstall.sh && bash "\$T"; rc=\$?; rm -f "\$T"; exit \$rc
+T=\$(mktemp); curl -fsSL --retry 3 -o "\$T" https://raw.githubusercontent.com/${REPO}/${TW_CHANNEL}/install/uninstall.sh && bash "\$T"; rc=\$?; rm -f "\$T"; exit \$rc
 EOF
 chmod +x /usr/local/bin/tagwerk-uninstall
 # wie bei den Proxmox-Community-Scripts: „update“ im Container
@@ -170,7 +200,7 @@ if [ -n "$TOKEN" ]; then printf '  %sEinrichtungscode:%s %s  (im Browser eingebe
 elif [ -n "$TW_ADMIN" ]; then printf '  %sAnmelden mit:%s  %s\n' "$BOLD" "$CL" "$TW_ADMIN"; fi
 [ -n "$FP" ] && printf '  %sZertifikat:%s   %s\n' "$BOLD" "$CL" "$FP"
 printf '  %sIn der App:%s   CalDAV-Konto verbinden → %s://%s:%s\n' "$BOLD" "$CL" "$SCHEME" "${TSIP:-${IP:-<IP>}}" "$TW_PORT"
-printf '  %sUpdate:%s       tagwerk-update\n\n' "$BOLD" "$CL"
+printf '  %sUpdate:%s       update   (Kanal: %s – wechseln: TAGWERK_CHANNEL=%s update)\n\n' "$BOLD" "$CL" "$TW_CHANNEL" "$([ "$TW_CHANNEL" = main ] && echo nightly || echo main)"
 
 cat >/etc/motd <<EOF
 

@@ -7,7 +7,7 @@
 #  Ohne Rückfragen (z. B. für Automatisierung):
 #    MODE=default YES=1 bash -c "$(curl -fsSL …/proxmox-lxc.sh)"
 #  Alle Werte lassen sich per Variable vorgeben: OS (debian|ubuntu) CTID HN CT_TYPE PW DISK CORES RAM STORAGE TPL_STORAGE
-#  BRIDGE IP GW VLAN MTU DNS SD MAC SSH TAGS ONBOOT · TW_PORT TW_TLS TW_ADMIN TW_PASS TW_TS TW_TSKEY
+#  BRIDGE IP GW VLAN MTU DNS SD MAC SSH TAGS ONBOOT · TAGWERK_CHANNEL (main|nightly) TW_PORT TW_TLS TW_ADMIN TW_PASS TW_TS TW_TSKEY
 # ─────────────────────────────────────────────────────────────────────────────
 set -Eeuo pipefail
 
@@ -73,6 +73,7 @@ BRIDGE="${BRIDGE:-vmbr0}"; IP="${IP:-dhcp}"; GW="${GW:-}"; VLAN="${VLAN:-}"; MTU
 DNS="${DNS:-}"; SD="${SD:-}"; MAC="${MAC:-}"
 SSH="${SSH:-no}"; TAGS="${TAGS:-tagwerk;kalender}"; ONBOOT="${ONBOOT:-1}"
 TW_PORT="${TW_PORT:-5232}"; TW_TLS="${TW_TLS:-1}"
+TW_CHANNEL="${TAGWERK_CHANNEL:-main}"
 TW_ADMIN="${TW_ADMIN:-}"; TW_PASS="${TW_PASS:-}"
 TW_TS="${TW_TS:-no}"; TW_TSKEY="${TW_TSKEY:-}"
 
@@ -162,6 +163,7 @@ network_settings(){
 
 # ---------- Einstellungen: Tagwerk ----------
 tagwerk_settings(){
+  TW_CHANNEL=$(ask_menu "Tagwerk – Version" "Welche Version soll installiert werden?" "$TW_CHANNEL" main "Stabil (empfohlen)" nightly "Nightly – neueste Testversion")
   TW_PORT=$(ask_input "Tagwerk – Port" "Port des Servers:" "$TW_PORT"); [[ "$TW_PORT" =~ ^[0-9]+$ ]] || die "Ungültiger Port."
   if ask_yesno "Tagwerk – HTTPS" "HTTPS mit selbst erstelltem Zertifikat einschalten?\n\nEmpfohlen. Nur ausschalten, wenn ein Reverse-Proxy davor die Verschlüsselung übernimmt."; then TW_TLS=1; else TW_TLS=0; fi
   if ask_yesno "Tagwerk – Administrator" "Administrator jetzt hier im Terminal anlegen?\n\nNein = später im Browser mit dem Einrichtungscode."; then
@@ -185,7 +187,7 @@ summary(){
   s+="  Root: $([ -n "$PW" ] && echo "Passwort gesetzt$([ "$SSH" = yes ] && echo ", SSH erlaubt")" || echo "automatische Konsolen-Anmeldung")\n\n"
   s+="Netzwerk\n  $BRIDGE · IP: $IP${GW:+ · GW $GW}${VLAN:+ · VLAN $VLAN}${MTU:+ · MTU $MTU}\n"
   s+="  DNS: ${DNS:-Host}${SD:+ · $SD}   Autostart: $([ "$ONBOOT" = 1 ] && echo ja || echo nein)\n\n"
-  s+="Tagwerk\n  Port $TW_PORT · $([ "$TW_TLS" = 1 ] && echo HTTPS || echo "HTTP (ohne Verschlüsselung)")\n"
+  s+="Tagwerk\n  Version: $([ "$TW_CHANNEL" = nightly ] && echo "Nightly (Testversion)" || echo stabil) · Port $TW_PORT · $([ "$TW_TLS" = 1 ] && echo HTTPS || echo "HTTP (ohne Verschlüsselung)")\n"
   s+="  Admin: $([ -n "$TW_ADMIN" ] && echo "$TW_ADMIN (wird angelegt)" || echo "später im Browser")\n"
   s+="  Tailscale: $([ "$TW_TS" = yes ] && echo "ja${TW_TSKEY:+ (mit Auth-Key)}" || echo nein)"
   whiptail --backtitle "$BT" --title "Zusammenfassung" --yes-button "Anlegen" --no-button "Abbrechen" --yesno "$s" 22 $W || die "Abgebrochen."
@@ -272,15 +274,15 @@ msg_ok "Grundsystem bereit"
 # Einstellungen sicher in den Container übergeben (nicht über die Kommandozeile)
 ENVF=$(mktemp); chmod 600 "$ENVF"
 {
-  printf 'NONINTERACTIVE=1\nTAGWERK_REPO=%q\nTAGWERK_REF=%q\nTW_PORT=%q\nTW_TLS=%q\nTW_ADMIN=%q\nTW_TS=%q\nTW_TSKEY=%q\nTW_HOSTNAME=%q\n' \
-    "$REPO" "$REF" "$TW_PORT" "$TW_TLS" "$TW_ADMIN" "$TW_TS" "$TW_TSKEY" "$HN"
+  printf 'NONINTERACTIVE=1\nTAGWERK_REPO=%q\nTAGWERK_CHANNEL=%q\nTW_PORT=%q\nTW_TLS=%q\nTW_ADMIN=%q\nTW_TS=%q\nTW_TSKEY=%q\nTW_HOSTNAME=%q\n' \
+    "$REPO" "$TW_CHANNEL" "$TW_PORT" "$TW_TLS" "$TW_ADMIN" "$TW_TS" "$TW_TSKEY" "$HN"
   printf 'TW_PASS=%q\n' "$TW_PASS"
 } >"$ENVF"
 pct push "$CTID" "$ENVF" /root/.tagwerk-setup.env --perms 600
 rm -f "$ENVF"
 
 msg_info "Lade Installationsskript"
-DL="curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 --retry-delay 2 -o /root/tagwerk-install.sh '${RAW}/install/install-debian.sh'"
+DL="curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 --retry-delay 2 -o /root/tagwerk-install.sh 'https://raw.githubusercontent.com/${REPO}/${TW_CHANNEL}/install/install-debian.sh'"
 if ! ct bash -c "$DL && grep -q 'Tagwerk Server' /root/tagwerk-install.sh"; then
   msg_info "Erneuter Versuch nur über IPv4"
   ct bash -c "${DL/curl /curl -4 } && grep -q 'Tagwerk Server' /root/tagwerk-install.sh" \

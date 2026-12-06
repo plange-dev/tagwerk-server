@@ -1,0 +1,134 @@
+name: Bauen & veröffentlichen
+
+# nightly = Entwicklung (Vorab-Releases nightly-0.4.N, Docker :nightly)
+# main    = stabile Releases v0.4.N (nie höher als die neueste Nightly, Docker :latest)
+on:
+  push:
+    branches: [main, nightly]
+    paths-ignore: ['README.md', 'docs/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BASE: "0.4"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Installieren und Selbsttest
+        run: |
+          pip install .
+          python tests/smoke.py
+          pip install shellcheck-py
+          for f in install/*.sh; do bash -n "$f"; done
+          shellcheck -S warning -e SC1111 install/*.sh
+
+  release:
+    needs: test
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Version bestimmen
+        id: ver
+        run: |
+          git fetch --tags --force --quiet
+          B="$BASE"; BE="${B//./\\.}"
+          NMAX=$(git tag -l "nightly-$B.*" | sed "s/^nightly-$BE\.//" | grep -E '^[0-9]+$' | sort -n | tail -1)
+          NMAX=${NMAX:-0}
+          if [ "$GITHUB_REF_NAME" = "main" ]; then
+            LAST=$(git tag -l "v$B.*" | sed "s/^v$BE\.//" | grep -E '^[0-9]+$' | sort -n | tail -1)
+            NEXT=$(( ${LAST:--1} + 1 ))
+            if [ "$NEXT" -gt "$NMAX" ]; then
+              echo "::notice::Release würde Nightly ($NMAX) überholen – Nummer bleibt bei $NMAX"
+              NEXT=$NMAX
+            fi
+            TAG="v$B.$NEXT"; CH=main
+          else
+            NEXT=$((NMAX+1)); TAG="nightly-$B.$NEXT"; CH=nightly
+          fi
+          echo "version=$B.$NEXT" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "channel=$CH" >> "$GITHUB_OUTPUT"
+          echo "Version $B.$NEXT ($CH) → $TAG"
+
+      - name: Version ins Paket schreiben
+        run: |
+          V="${{ steps.ver.outputs.version }}"; CH="${{ steps.ver.outputs.channel }}"
+          sed -i "s/^version = \".*\"/version = \"$V\"/" pyproject.toml
+          sed -i "s/^__version__ = \".*\"/__version__ = \"$V\"/; s/^__channel__ = \".*\"/__channel__ = \"$CH\"/" tagwerk_server/__init__.py
+          cat tagwerk_server/__init__.py
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Paket bauen
+        run: |
+          pip install build
+          python -m build
+          ls -l dist
+
+      - name: Änderungen zusammenstellen
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+          DOCKERTAG: ${{ steps.ver.outputs.channel == 'main' && 'latest' || 'nightly' }}
+        run: |
+          printf '%s\n' "$MSG" | grep -viE '^(Co-Authored-By|Claude-Session)' > notes.md || true
+          printf '\n**Update:** im Container bzw. auf dem Pi `update` – Docker: `ghcr.io/%s:%s`\n' "${{ github.repository }}" "$DOCKERTAG" >> notes.md
+
+      - name: Release veröffentlichen
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Tagwerk Server ${{ steps.ver.outputs.version }}${{ steps.ver.outputs.channel == 'nightly' && ' (Nightly)' || '' }}
+          body_path: notes.md
+          files: dist/*
+          prerelease: ${{ steps.ver.outputs.channel == 'nightly' }}
+          make_latest: ${{ steps.ver.outputs.channel == 'main' && 'true' || 'false' }}
+
+      - name: Alte Nightly-Vorabversionen aufräumen (die letzten 5 bleiben)
+        if: steps.ver.outputs.channel == 'nightly'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/releases?per_page=100" --jq '[.[] | select(.prerelease and (.tag_name|startswith("nightly-")))] | sort_by(.created_at) | reverse | .[5:] | .[].id' |
+            while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/releases/$id" && echo "gelöscht: $id"; done
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Docker-Image bauen und hochladen
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ steps.ver.outputs.channel == 'main' && 'latest' || 'nightly' }}
+            ghcr.io/${{ github.repository }}:${{ steps.ver.outputs.version }}${{ steps.ver.outputs.channel == 'nightly' && '-nightly' || '' }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.ver.outputs.version }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=${{ steps.ver.outputs.channel }}
+          cache-to: type=gha,mode=max,scope=${{ steps.ver.outputs.channel }}
