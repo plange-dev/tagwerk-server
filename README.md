@@ -72,5 +72,9 @@ Weitere Benutzer (z. B. Familie) legst du in der Verwaltung an – jeder sieht n
 | `TAGWERK_PORT` | `5232` | Port |
 | `TAGWERK_TLS` | `1` | `0` = ohne HTTPS, nur hinter einem Proxy/VPN mit eigener Verschlüsselung |
 
+## Mitwirkende
+- **Patrick** ([@plange-dev](https://github.com/plange-dev)) – Idee, Konzept und Tests
+- **Claude** (Anthropic) – Umsetzung
+
 ## Lizenz
 MIT
