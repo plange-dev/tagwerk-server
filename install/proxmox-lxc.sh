@@ -112,6 +112,9 @@ choose_os(){
   OS=$(ask_menu "Betriebssystem" "Welches System soll im Container laufen?" "$OS" "${args[@]}")
 }
 
+# Befehle im Container – mit neutraler Spracheinstellung (sonst Locale-Warnungen vom Host)
+ct(){ pct exec "$CTID" -- env LANG=C.UTF-8 LC_ALL=C.UTF-8 LANGUAGE= "$@"; }
+
 pick_storage(){ # Liste Titel Standard
   local list=$1 title=$2 def=$3 args=()
   [ "$(echo "$list" | wc -l)" -le 1 ] && { echo "$def"; return; }
@@ -247,14 +250,14 @@ msg_ok "Container $CTID angelegt"
 
 msg_info "Starte Container"
 pct start "$CTID"
-for _ in $(seq 1 60); do pct exec "$CTID" -- getent hosts github.com >/dev/null 2>&1 && break; sleep 2; done
-pct exec "$CTID" -- getent hosts github.com >/dev/null 2>&1 || die "Der Container hat kein Internet – Bridge, IP, Gateway und DNS prüfen."
+for _ in $(seq 1 60); do ct getent hosts github.com >/dev/null 2>&1 && break; sleep 2; done
+ct getent hosts github.com >/dev/null 2>&1 || die "Der Container hat kein Internet – Bridge, IP, Gateway und DNS prüfen."
 msg_ok "Netzwerk bereit"
 
 msg_info "Grundsystem einrichten"
-pct exec "$CTID" -- bash -c "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get -y -qq upgrade >/dev/null && apt-get install -y -qq curl ca-certificates sudo >/dev/null"
+ct bash -c "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get -y -qq upgrade >/dev/null && apt-get install -y -qq curl ca-certificates sudo >/dev/null"
 if [ -z "$PW" ]; then
-  pct exec "$CTID" -- bash -c 'mkdir -p /etc/systemd/system/container-getty@1.service.d && cat >/etc/systemd/system/container-getty@1.service.d/override.conf <<EOF
+  ct bash -c 'mkdir -p /etc/systemd/system/container-getty@1.service.d && cat >/etc/systemd/system/container-getty@1.service.d/override.conf <<EOF
 [Service]
 ExecStart=
 ExecStart=-/sbin/agetty --autologin root --noclear --keep-baud tty%I 115200,38400,9600 \$TERM
@@ -262,7 +265,7 @@ EOF
 systemctl daemon-reload; systemctl restart container-getty@1.service || true'
 fi
 if [ "$SSH" = yes ]; then
-  pct exec "$CTID" -- bash -c "sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && systemctl restart ssh || true"
+  ct bash -c "sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && systemctl restart ssh || true"
 fi
 msg_ok "Grundsystem bereit"
 
@@ -277,13 +280,18 @@ pct push "$CTID" "$ENVF" /root/.tagwerk-setup.env --perms 600
 rm -f "$ENVF"
 
 msg_info "Lade Installationsskript"
-pct exec "$CTID" -- bash -c "curl -fsSL --retry 3 --retry-delay 2 -o /root/tagwerk-install.sh '${RAW}/install/install-debian.sh' && grep -q 'Tagwerk Server' /root/tagwerk-install.sh" \
-  || die "Installationsskript konnte im Container nicht geladen werden (Internet/DNS im Container prüfen: pct exec $CTID -- curl -I https://raw.githubusercontent.com)."
+DL="curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 --retry-delay 2 -o /root/tagwerk-install.sh '${RAW}/install/install-debian.sh'"
+if ! ct bash -c "$DL && grep -q 'Tagwerk Server' /root/tagwerk-install.sh"; then
+  msg_info "Erneuter Versuch nur über IPv4"
+  ct bash -c "${DL/curl /curl -4 } && grep -q 'Tagwerk Server' /root/tagwerk-install.sh" \
+    || die "Installationsskript konnte im Container nicht geladen werden. Test: pct exec $CTID -- curl -I https://raw.githubusercontent.com"
+  ct bash -c "echo 'Acquire::ForceIPv4 \"true\";' >/etc/apt/apt.conf.d/99force-ipv4"
+fi
 msg_ok "Installationsskript geladen"
 msg_info "Installiere Tagwerk Server"
-pct exec "$CTID" -- bash -c "set -a; . /root/.tagwerk-setup.env; set +a; rm -f /root/.tagwerk-setup.env; bash /root/tagwerk-install.sh; rc=\$?; rm -f /root/tagwerk-install.sh; exit \$rc" \
+ct bash -c "set -a; . /root/.tagwerk-setup.env; set +a; rm -f /root/.tagwerk-setup.env; bash /root/tagwerk-install.sh; rc=\$?; rm -f /root/tagwerk-install.sh; exit \$rc" \
   || die "Die Installation im Container ist fehlgeschlagen (siehe Meldungen oben). Erneut versuchen: pct exec $CTID -- bash -c \"\$(curl -fsSL ${RAW}/install/install-debian.sh)\""
-pct exec "$CTID" -- systemctl is-active -q tagwerk-server || die "Der Dienst tagwerk-server läuft nicht – Logs: pct exec $CTID -- journalctl -u tagwerk-server -n 50"
+ct systemctl is-active -q tagwerk-server || die "Der Dienst tagwerk-server läuft nicht – Logs: pct exec $CTID -- journalctl -u tagwerk-server -n 50"
 
 echo
 msg_ok "Fertig – Container $CTID ($HN) ist eingerichtet."
