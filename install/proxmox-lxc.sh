@@ -92,8 +92,12 @@ latest_tpl(){ # debian|ubuntu
   echo "$AVAIL" | grep -E "^$1-[0-9.]+-standard_[^ ]*_${ARCH}\.tar\.(zst|gz|xz)$" | sort -V | tail -1 || true; }
 tpl_label(){ # Vorlagenname -> "Debian 13.1" / "Ubuntu 25.04"
   local n=$1 os ver; os=${n%%-*}; ver=$(echo "$n" | sed -E 's/^[a-z]+-[0-9.]+-standard_([0-9.]+).*/\1/')
-  case "$os" in debian) echo "Debian $ver";; ubuntu) echo "Ubuntu $ver";; *) echo "$n";; esac; }
-DEB_TPL=$(latest_tpl debian); UBU_TPL=$(latest_tpl ubuntu)
+  case "$os" in debian) echo "Debian $ver";; ubuntu) echo "Ubuntu $ver LTS";; *) echo "$n";; esac; }
+# Ubuntu: nur LTS-Versionen (Jahr gerade, Monat 04 – z. B. 24.04, 26.04)
+latest_ubuntu_lts(){
+  echo "$AVAIL" | grep -E "^ubuntu-[0-9]{2}\.04-standard_[^ ]*_${ARCH}\.tar\.(zst|gz|xz)$" \
+    | awk -F'[-.]' '($2 % 2) == 0' | sort -V | tail -1 || true; }
+DEB_TPL=$(latest_tpl debian); UBU_TPL=$(latest_ubuntu_lts)
 [ -n "$DEB_TPL$UBU_TPL" ] || die "Weder Debian- noch Ubuntu-Vorlage gefunden (pveam available)."
 OS="${OS:-debian}"
 [ "$OS" = debian ] && [ -z "$DEB_TPL" ] && OS=ubuntu
@@ -103,7 +107,7 @@ msg_ok "Vorlagen: ${DEB_TPL:+$(tpl_label "$DEB_TPL")}${DEB_TPL:+${UBU_TPL:+ · }
 choose_os(){
   local args=()
   [ -n "$DEB_TPL" ] && args+=(debian "$(tpl_label "$DEB_TPL") – neueste Debian-Version (empfohlen)")
-  [ -n "$UBU_TPL" ] && args+=(ubuntu "$(tpl_label "$UBU_TPL") – neueste Ubuntu-Version")
+  [ -n "$UBU_TPL" ] && args+=(ubuntu "$(tpl_label "$UBU_TPL") – neueste Ubuntu-LTS-Version")
   [ ${#args[@]} -le 2 ] && return
   OS=$(ask_menu "Betriebssystem" "Welches System soll im Container laufen?" "$OS" "${args[@]}")
 }

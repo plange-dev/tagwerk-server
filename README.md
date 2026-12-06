@@ -21,7 +21,7 @@ In der **Shell des Proxmox-Hosts** (als root):
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/plange-dev/tagwerk-server/main/install/proxmox-lxc.sh)"
 ```
 Wie bei den bekannten Proxmox-Community-Scripts führt ein Menü durch die Einrichtung. Zuerst wählst du das
-**Betriebssystem**: die jeweils neueste **Debian**- oder **Ubuntu**-Vorlage von Proxmox (Standard: Debian).
+**Betriebssystem**: die jeweils neueste **Debian**-Vorlage oder die neueste **Ubuntu-LTS**-Vorlage von Proxmox (Standard: Debian).
 
 | Modus | Was passiert |
 |---|---|
