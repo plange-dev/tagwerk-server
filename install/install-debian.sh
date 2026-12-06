@@ -21,6 +21,11 @@ die(){ printf ' %s✖%s  %s\n' "$RD" "$CL" "$*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "Bitte als root ausführen (sudo)."
 command -v apt-get >/dev/null || die "Dieses Skript braucht Debian, Ubuntu oder Raspberry Pi OS."
+# Nicht direkt auf dem Proxmox-Host installieren – dafür gibt es das LXC-Skript
+if { command -v pveversion >/dev/null || [ -d /etc/pve ]; } && [ -z "${TAGWERK_ALLOW_PVE:-}" ]; then
+  die "Das ist ein Proxmox-Host. Bitte nicht hier installieren, sondern einen Container anlegen lassen:
+     bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/${REPO}/${REF}/install/proxmox-lxc.sh)\""
+fi
 
 UPDATE=0; [ -x "$APP_DIR/venv/bin/tagwerk-server" ] && UPDATE=1
 # vorhandenen Port beibehalten
