@@ -1,0 +1,15 @@
+# Tagwerk Server mit Docker
+#   docker compose up -d
+#   docker compose logs     → Einrichtungscode
+# Danach im Browser: https://<IP-des-Servers>:5232/admin/
+services:
+  tagwerk:
+    image: ghcr.io/plange-dev/tagwerk-server:latest
+    container_name: tagwerk
+    restart: unless-stopped
+    ports:
+      - "5232:5232"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Europe/Berlin
