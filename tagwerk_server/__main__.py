@@ -19,11 +19,33 @@ def main():
     p.add_argument("--no-tls", action="store_true", default=os.environ.get("TAGWERK_TLS", "1") in ("0", "false", "no"),
                    help="ohne HTTPS (nur hinter Proxy/VPN mit eigener Verschlüsselung)")
     p.add_argument("--print-token", action="store_true", help="Einrichtungscode ausgeben und beenden")
+    p.add_argument("--print-fingerprint", action="store_true", help="Zertifikat erstellen (falls nötig), Fingerabdruck ausgeben und beenden")
+    p.add_argument("--add-user", metavar="NAME", help="Benutzer anlegen (Passwort über stdin) und beenden")
+    p.add_argument("--set-password", metavar="NAME", help="Passwort ändern (über stdin) und beenden")
+    p.add_argument("--admin", action="store_true", help="mit --add-user: Benutzer wird Administrator")
     a = p.parse_args()
 
     app = App(a.data, tls=not a.no_tls)
     if a.print_token:
         print(app.store.setup_token() or "")
+        return
+    if a.print_fingerprint:
+        app.store.ensure_cert()
+        print(app.store.fingerprint() or "")
+        return
+    if a.add_user or a.set_password:
+        pw = sys.stdin.readline().rstrip("\n")
+        try:
+            if a.add_user:
+                n = app.store.add_user(a.add_user, pw, admin=a.admin)
+                app.store.setup_token()
+                print(f"Benutzer „{n}“ angelegt{' (Administrator)' if a.admin else ''}.")
+            else:
+                app.store.set_password(a.set_password, pw)
+                print("Passwort geändert.")
+        except ValueError as e:
+            print("Fehler: " + str(e), file=sys.stderr)
+            sys.exit(2)
         return
     if not a.no_tls:
         app.store.ensure_cert()

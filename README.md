@@ -20,12 +20,24 @@ In der **Shell des Proxmox-Hosts** (als root):
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/plange-dev/tagwerk-server/main/install/proxmox-lxc.sh)"
 ```
-Legt einen unprivilegierten Debian-12-Container an (1 CPU, 512 MB RAM, 4 GB Disk, DHCP auf `vmbr0`), installiert
-den Server und zeigt am Ende Adresse und **Einrichtungscode**. Eigene Werte per Variable, z. B.:
+Wie bei den bekannten Proxmox-Community-Scripts führt ein Menü durch die Einrichtung:
+
+| Modus | Was passiert |
+|---|---|
+| **Standard** | Debian 12, unprivilegiert, 1 CPU, 512 MB RAM, 4 GB Disk, DHCP auf `vmbr0` – keine weiteren Fragen |
+| **Standard + Tagwerk** | wie Standard, dazu die Tagwerk-Fragen (unten) |
+| **Erweitert** | alles selbst einstellen: Container-ID, Hostname, (un)privilegiert, Root-Passwort, Disk, CPU, RAM, Speicher, Bridge, feste IP + Gateway, VLAN, MTU, DNS, Suchdomain, MAC, SSH, Tags, Autostart – und die Tagwerk-Fragen |
+
+**Tagwerk-Fragen** direkt im Terminal: Port · HTTPS an/aus · **Administrator gleich anlegen** (statt später im Browser) ·
+**Tailscale** für den sicheren Zugriff von unterwegs (mit Auth-Key oder Anmelde-Link).
+Am Ende stehen eine Zusammenfassung zum Bestätigen und danach Adresse, Zertifikats-Fingerabdruck und ggf. Einrichtungscode.
+
+Ohne Rückfragen, alle Werte per Variable (Liste im Kopf des Skripts):
 ```bash
-CTID=150 RAM=256 STORAGE=local-zfs IP=192.168.1.50/24 GW=192.168.1.1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/plange-dev/tagwerk-server/main/install/proxmox-lxc.sh)"
+MODE=default YES=1 CTID=150 RAM=256 STORAGE=local-zfs IP=192.168.1.50/24 GW=192.168.1.1 \
+  bash -c "$(curl -fsSL https://raw.githubusercontent.com/plange-dev/tagwerk-server/main/install/proxmox-lxc.sh)"
 ```
-Update: `pct exec <ID> -- tagwerk-update` · Backup: normales Proxmox-Backup des Containers.
+**Update:** im Container `update` eingeben (oder vom Host: `pct exec <ID> -- tagwerk-update`) · **Backup:** normales Proxmox-Backup des Containers.
 
 ### 2. Docker
 ```bash
@@ -38,7 +50,8 @@ Images für **amd64** und **arm64** (Raspberry Pi 3/4/5 mit 64-Bit-System, Synol
 Daten liegen in `./data`. Update: `docker compose pull && docker compose up -d`.
 
 ### 3. Raspberry Pi
-**Mit vorhandenem Raspberry Pi OS** (oder Debian/Ubuntu) – ein Befehl:
+**Mit vorhandenem Raspberry Pi OS** (oder Debian/Ubuntu) – ein Befehl, mit derselben Auswahl
+„Standard“ oder „Anpassen“ (Port, HTTPS, Administrator, Tailscale) im Terminal:
 ```bash
 sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/plange-dev/tagwerk-server/main/install/install-debian.sh)"
 ```

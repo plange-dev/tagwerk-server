@@ -24,6 +24,7 @@ jobs:
           pip install . 
           bash -n install/install-debian.sh install/proxmox-lxc.sh
           python tests/smoke.py
+          pip install shellcheck-py && shellcheck -S warning -e SC1111 install/*.sh
 
   image:
     needs: test
