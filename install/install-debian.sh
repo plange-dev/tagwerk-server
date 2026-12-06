@@ -102,7 +102,9 @@ cat >/usr/local/bin/tagwerk-update <<EOF
 #!/usr/bin/env bash
 # Tagwerk Server aktualisieren (Daten bleiben erhalten)
 set -e
-NONINTERACTIVE=1 TAGWERK_REPO='${REPO}' TAGWERK_REF='${REF}' bash <(curl -fsSL https://raw.githubusercontent.com/${REPO}/${REF}/install/install-debian.sh)
+T=\$(mktemp)
+curl -fsSL --retry 3 -o "\$T" https://raw.githubusercontent.com/${REPO}/${REF}/install/install-debian.sh
+NONINTERACTIVE=1 TAGWERK_REPO='${REPO}' TAGWERK_REF='${REF}' bash "\$T"; rc=\$?; rm -f "\$T"; exit \$rc
 EOF
 chmod +x /usr/local/bin/tagwerk-update
 # wie bei den Proxmox-Community-Scripts: „update“ im Container

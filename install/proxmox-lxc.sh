@@ -249,8 +249,14 @@ ENVF=$(mktemp); chmod 600 "$ENVF"
 pct push "$CTID" "$ENVF" /root/.tagwerk-setup.env --perms 600
 rm -f "$ENVF"
 
+msg_info "Lade Installationsskript"
+pct exec "$CTID" -- bash -c "curl -fsSL --retry 3 --retry-delay 2 -o /root/tagwerk-install.sh '${RAW}/install/install-debian.sh' && grep -q 'Tagwerk Server' /root/tagwerk-install.sh" \
+  || die "Installationsskript konnte im Container nicht geladen werden (Internet/DNS im Container prüfen: pct exec $CTID -- curl -I https://raw.githubusercontent.com)."
+msg_ok "Installationsskript geladen"
 msg_info "Installiere Tagwerk Server"
-pct exec "$CTID" -- bash -c "set -a; . /root/.tagwerk-setup.env; set +a; rm -f /root/.tagwerk-setup.env; bash <(curl -fsSL ${RAW}/install/install-debian.sh)"
+pct exec "$CTID" -- bash -c "set -a; . /root/.tagwerk-setup.env; set +a; rm -f /root/.tagwerk-setup.env; bash /root/tagwerk-install.sh; rc=\$?; rm -f /root/tagwerk-install.sh; exit \$rc" \
+  || die "Die Installation im Container ist fehlgeschlagen (siehe Meldungen oben). Erneut versuchen: pct exec $CTID -- bash -c \"\$(curl -fsSL ${RAW}/install/install-debian.sh)\""
+pct exec "$CTID" -- systemctl is-active -q tagwerk-server || die "Der Dienst tagwerk-server läuft nicht – Logs: pct exec $CTID -- journalctl -u tagwerk-server -n 50"
 
 echo
 msg_ok "Fertig – Container $CTID ($HN) ist eingerichtet."
