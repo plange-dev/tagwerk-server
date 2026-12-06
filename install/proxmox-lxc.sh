@@ -6,7 +6,7 @@
 #
 #  Ohne Rückfragen (z. B. für Automatisierung):
 #    MODE=default YES=1 bash -c "$(curl -fsSL …/proxmox-lxc.sh)"
-#  Alle Werte lassen sich per Variable vorgeben: CTID HN CT_TYPE PW DISK CORES RAM STORAGE TPL_STORAGE
+#  Alle Werte lassen sich per Variable vorgeben: OS (debian|ubuntu) CTID HN CT_TYPE PW DISK CORES RAM STORAGE TPL_STORAGE
 #  BRIDGE IP GW VLAN MTU DNS SD MAC SSH TAGS ONBOOT · TW_PORT TW_TLS TW_ADMIN TW_PASS TW_TS TW_TSKEY
 # ─────────────────────────────────────────────────────────────────────────────
 set -Eeuo pipefail
@@ -84,6 +84,30 @@ STORAGE="${STORAGE:-$(echo "$STORES" | head -1 | cut -d'|' -f1)}"
 TPL_STORAGE="${TPL_STORAGE:-$(echo "$TSTORES" | grep -m1 '^local|' | cut -d'|' -f1 || true)}"
 TPL_STORAGE="${TPL_STORAGE:-$(echo "$TSTORES" | head -1 | cut -d'|' -f1)}"
 
+# ---------- Betriebssystem: neueste Debian- bzw. Ubuntu-Vorlage ----------
+msg_info "Prüfe verfügbare Vorlagen"
+pveam update >/dev/null 2>&1 || true
+AVAIL=$( { pveam available --section system 2>/dev/null | awk '{print $2}'; pveam list "$TPL_STORAGE" 2>/dev/null | awk 'NR>1{print $1}' | sed 's#.*/##'; } | sort -u)
+latest_tpl(){ # debian|ubuntu
+  echo "$AVAIL" | grep -E "^$1-[0-9.]+-standard_[^ ]*_${ARCH}\.tar\.(zst|gz|xz)$" | sort -V | tail -1 || true; }
+tpl_label(){ # Vorlagenname -> "Debian 13.1" / "Ubuntu 25.04"
+  local n=$1 os ver; os=${n%%-*}; ver=$(echo "$n" | sed -E 's/^[a-z]+-[0-9.]+-standard_([0-9.]+).*/\1/')
+  case "$os" in debian) echo "Debian $ver";; ubuntu) echo "Ubuntu $ver";; *) echo "$n";; esac; }
+DEB_TPL=$(latest_tpl debian); UBU_TPL=$(latest_tpl ubuntu)
+[ -n "$DEB_TPL$UBU_TPL" ] || die "Weder Debian- noch Ubuntu-Vorlage gefunden (pveam available)."
+OS="${OS:-debian}"
+[ "$OS" = debian ] && [ -z "$DEB_TPL" ] && OS=ubuntu
+[ "$OS" = ubuntu ] && [ -z "$UBU_TPL" ] && OS=debian
+msg_ok "Vorlagen: ${DEB_TPL:+$(tpl_label "$DEB_TPL")}${DEB_TPL:+${UBU_TPL:+ · }}${UBU_TPL:+$(tpl_label "$UBU_TPL")}"
+
+choose_os(){
+  local args=()
+  [ -n "$DEB_TPL" ] && args+=(debian "$(tpl_label "$DEB_TPL") – neueste Debian-Version (empfohlen)")
+  [ -n "$UBU_TPL" ] && args+=(ubuntu "$(tpl_label "$UBU_TPL") – neueste Ubuntu-Version")
+  [ ${#args[@]} -le 2 ] && return
+  OS=$(ask_menu "Betriebssystem" "Welches System soll im Container laufen?" "$OS" "${args[@]}")
+}
+
 pick_storage(){ # Liste Titel Standard
   local list=$1 title=$2 def=$3 args=()
   [ "$(echo "$list" | wc -l)" -le 1 ] && { echo "$def"; return; }
@@ -107,7 +131,7 @@ container_settings(){
   CORES=$(ask_input "CPU" "Anzahl CPU-Kerne:" "$CORES"); [[ "$CORES" =~ ^[0-9]+$ ]] || die "Ungültige Zahl."
   RAM=$(ask_input "Arbeitsspeicher" "RAM in MB (Tagwerk braucht ca. 80 MB, 256–512 MB sind bequem):" "$RAM"); [[ "$RAM" =~ ^[0-9]+$ ]] || die "Ungültige Zahl."
   STORAGE=$(pick_storage "$STORES" "Speicher für den Container" "$STORAGE")
-  TPL_STORAGE=$(pick_storage "$TSTORES" "Speicher für die Debian-Vorlage" "$TPL_STORAGE")
+  TPL_STORAGE=$(pick_storage "$TSTORES" "Speicher für die Vorlage" "$TPL_STORAGE")
 }
 
 # ---------- Einstellungen: Netzwerk ----------
@@ -149,7 +173,7 @@ tagwerk_settings(){
 
 summary(){
   local s
-  s="Container\n  ID: $CTID   Name: $HN   Typ: $([ "$CT_TYPE" = 1 ] && echo unprivilegiert || echo privilegiert)\n"
+  s="System: $OS_LABEL\n\nContainer\n  ID: $CTID   Name: $HN   Typ: $([ "$CT_TYPE" = 1 ] && echo unprivilegiert || echo privilegiert)\n"
   s+="  CPU: $CORES   RAM: $RAM MB   Disk: $DISK GB ($STORAGE)\n"
   s+="  Root: $([ -n "$PW" ] && echo "Passwort gesetzt$([ "$SSH" = yes ] && echo ", SSH erlaubt")" || echo "automatische Konsolen-Anmeldung")\n\n"
   s+="Netzwerk\n  $BRIDGE · IP: $IP${GW:+ · GW $GW}${VLAN:+ · VLAN $VLAN}${MTU:+ · MTU $MTU}\n"
@@ -163,12 +187,15 @@ summary(){
 # ---------- Ablauf ----------
 MODE="${MODE:-}"
 if [ "$INTERACTIVE" = 1 ] && [ -z "$MODE" ]; then
-  MODE=$(ask_menu "$APP" "Wie möchtest du installieren?\n\nStandard: $CORES CPU · $RAM MB RAM · $DISK GB · DHCP auf $BRIDGE" default \
+  MODE=$(ask_menu "$APP" "Wie möchtest du installieren?\n\nStandard: $(tpl_label "${DEB_TPL:-$UBU_TPL}") · $CORES CPU · $RAM MB RAM · $DISK GB · DHCP auf $BRIDGE\nDas Betriebssystem (Debian oder Ubuntu) wählst du im nächsten Schritt." default \
     default "Standard-Einstellungen" \
     tagwerk "Standard + Tagwerk-Einstellungen (Port, Admin, VPN)" \
     advanced "Erweitert – alles selbst einstellen")
 fi
 MODE="${MODE:-default}"
+[ "$INTERACTIVE" = 1 ] && choose_os
+TPL=$([ "$OS" = ubuntu ] && echo "$UBU_TPL" || echo "$DEB_TPL")
+OS_LABEL=$(tpl_label "$TPL")
 case "$MODE" in
   advanced) container_settings; network_settings; tagwerk_settings;;
   tagwerk)  tagwerk_settings;;
@@ -178,20 +205,16 @@ esac
 pct status "$CTID" >/dev/null 2>&1 && die "Die ID $CTID ist schon vergeben."
 [ "$INTERACTIVE" = 1 ] && summary
 header
+printf '  %s%s%s\n' "$BOLD" "$OS_LABEL" "$CL"
 printf '  %sID%s %s  %sName%s %s  %sCPU%s %s  %sRAM%s %s MB  %sDisk%s %s GB  %sIP%s %s\n\n' \
   "$BOLD" "$CL" "$CTID" "$BOLD" "$CL" "$HN" "$BOLD" "$CL" "$CORES" "$BOLD" "$CL" "$RAM" "$BOLD" "$CL" "$DISK" "$BOLD" "$CL" "$IP"
 
 # ---------- Vorlage ----------
-msg_info "Suche Debian-12-Vorlage"
-pveam update >/dev/null 2>&1 || true
-TPL=$(pveam available --section system 2>/dev/null | awk '{print $2}' | grep -E "^debian-12-standard_.*_${ARCH}\.tar\.(zst|gz|xz)$" | sort -V | tail -1 || true)
-[ -n "$TPL" ] || TPL=$(pveam list "$TPL_STORAGE" 2>/dev/null | awk '{print $1}' | grep -oE "debian-12-standard_[^ ]*_${ARCH}\.tar\.(zst|gz|xz)" | sort -V | tail -1 || true)
-[ -n "$TPL" ] || die "Keine Debian-12-Vorlage gefunden."
 if ! pveam list "$TPL_STORAGE" 2>/dev/null | grep -q "$TPL"; then
-  msg_info "Lade $TPL"
+  msg_info "Lade $OS_LABEL ($TPL)"
   pveam download "$TPL_STORAGE" "$TPL" >/dev/null
 fi
-msg_ok "Vorlage: $TPL"
+msg_ok "Vorlage: $OS_LABEL"
 
 # ---------- Container anlegen ----------
 NET="name=eth0,bridge=${BRIDGE},ip=${IP}"
@@ -201,7 +224,7 @@ NET="name=eth0,bridge=${BRIDGE},ip=${IP}"
 [ -n "$MAC" ]  && NET+=",hwaddr=${MAC}"
 OPTS=(--hostname "$HN" --cores "$CORES" --memory "$RAM" --swap 256
       --rootfs "${STORAGE}:${DISK}" --net0 "$NET" --unprivileged "$CT_TYPE"
-      --features "nesting=1" --onboot "$ONBOOT" --tags "$TAGS" --timezone host --ostype debian
+      --features "nesting=1" --onboot "$ONBOOT" --tags "$TAGS" --timezone host --ostype "$OS"
       --description "<b>Tagwerk Server</b><br>Kalender, Aufgaben und Kontakte.<br>Verwaltung: https://&lt;IP&gt;:${TW_PORT}/admin/<br><a href='https://github.com/${REPO}'>github.com/${REPO}</a>")
 [ -n "$DNS" ] && OPTS+=(--nameserver "$DNS")
 [ -n "$SD" ]  && OPTS+=(--searchdomain "$SD")

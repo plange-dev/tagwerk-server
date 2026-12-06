@@ -20,11 +20,12 @@ In der **Shell des Proxmox-Hosts** (als root):
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/plange-dev/tagwerk-server/main/install/proxmox-lxc.sh)"
 ```
-Wie bei den bekannten Proxmox-Community-Scripts führt ein Menü durch die Einrichtung:
+Wie bei den bekannten Proxmox-Community-Scripts führt ein Menü durch die Einrichtung. Zuerst wählst du das
+**Betriebssystem**: die jeweils neueste **Debian**- oder **Ubuntu**-Vorlage von Proxmox (Standard: Debian).
 
 | Modus | Was passiert |
 |---|---|
-| **Standard** | Debian 12, unprivilegiert, 1 CPU, 512 MB RAM, 4 GB Disk, DHCP auf `vmbr0` – keine weiteren Fragen |
+| **Standard** | neueste Debian-Version, unprivilegiert, 1 CPU, 512 MB RAM, 4 GB Disk, DHCP auf `vmbr0` – keine weiteren Fragen |
 | **Standard + Tagwerk** | wie Standard, dazu die Tagwerk-Fragen (unten) |
 | **Erweitert** | alles selbst einstellen: Container-ID, Hostname, (un)privilegiert, Root-Passwort, Disk, CPU, RAM, Speicher, Bridge, feste IP + Gateway, VLAN, MTU, DNS, Suchdomain, MAC, SSH, Tags, Autostart – und die Tagwerk-Fragen |
 
@@ -34,7 +35,7 @@ Am Ende stehen eine Zusammenfassung zum Bestätigen und danach Adresse, Zertifik
 
 Ohne Rückfragen, alle Werte per Variable (Liste im Kopf des Skripts):
 ```bash
-MODE=default YES=1 CTID=150 RAM=256 STORAGE=local-zfs IP=192.168.1.50/24 GW=192.168.1.1 \
+MODE=default YES=1 OS=ubuntu CTID=150 RAM=256 STORAGE=local-zfs IP=192.168.1.50/24 GW=192.168.1.1 \
   bash -c "$(curl -fsSL https://raw.githubusercontent.com/plange-dev/tagwerk-server/main/install/proxmox-lxc.sh)"
 ```
 **Update:** im Container `update` eingeben (oder vom Host: `pct exec <ID> -- tagwerk-update`) · **Backup:** normales Proxmox-Backup des Containers.
