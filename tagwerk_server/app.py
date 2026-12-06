@@ -1,6 +1,8 @@
 """WSGI-Anwendung: Radicale (CalDAV/CardDAV) + Einrichtungsseite unter /admin/."""
 import base64
 import hashlib
+import re
+import secrets
 import hmac
 import html
 import io
@@ -89,7 +91,7 @@ class App:
                     raw = base64.urlsafe_b64decode(v.encode()).decode()
                     user, exp, sig = raw.rsplit("|", 2)
                     if hmac.compare_digest(sig, self._sign(user + "|" + exp)) and int(exp) > time.time():
-                        if user in self.store.users() and self.store.is_admin(user):
+                        if user in self.store.users():
                             return user
                 except Exception:
                     return None
@@ -131,6 +133,98 @@ class App:
         scheme = "https" if self.tls else environ.get("wsgi.url_scheme", "http")
         return f"{scheme}://{host}"
 
+    # ---------- Kalender der Benutzer (über Radicales Speicher, mit Sperre) ----------
+    KINDS = {
+        "both": ("VCALENDAR", "VEVENT,VTODO", "Termine und Aufgaben"),
+        "events": ("VCALENDAR", "VEVENT", "Termine"),
+        "tasks": ("VCALENDAR", "VTODO", "Aufgabenliste"),
+        "contacts": ("VADDRESSBOOK", None, "Adressbuch"),
+    }
+
+    @staticmethod
+    def _kind_of(meta):
+        if meta.get("tag") == "VADDRESSBOOK":
+            return "contacts"
+        comps = set((meta.get("C:supported-calendar-component-set") or "VEVENT,VTODO").split(","))
+        if "VEVENT" in comps and "VTODO" in comps:
+            return "both"
+        return "tasks" if "VTODO" in comps else "events"
+
+    def calendars(self, user):
+        out = []
+        storage = self.dav._storage
+        with storage.acquire_lock("r", user):
+            for col in storage.discover(f"/{user}/", depth="1"):
+                path = getattr(col, "path", "")
+                if not path or path.strip("/") == user or not hasattr(col, "get_meta"):
+                    continue
+                meta = col.get_meta() or {}
+                if meta.get("tag") not in ("VCALENDAR", "VADDRESSBOOK"):
+                    continue
+                try:
+                    count = sum(1 for _ in col.get_all())
+                except Exception:
+                    count = 0
+                slug = path.strip("/").split("/")[-1]
+                out.append({"slug": slug, "name": meta.get("D:displayname") or slug,
+                            "color": (meta.get("ICAL:calendar-color") or "")[:7], "kind": self._kind_of(meta), "count": count})
+        order = {"both": 0, "events": 1, "tasks": 2, "contacts": 3}
+        return sorted(out, key=lambda c: (order[c["kind"]], c["name"].lower()))
+
+    @staticmethod
+    def _clean(name, color):
+        name = " ".join((name or "").split())[:60]
+        if not name:
+            raise ValueError("Bitte einen Namen eingeben.")
+        color = (color or "").strip()
+        if color and not re.match(r"^#[0-9a-fA-F]{6}$", color):
+            raise ValueError("Ungültige Farbe.")
+        return name, color.upper()
+
+    def cal_create(self, user, name, kind, color):
+        name, color = self._clean(name, color)
+        if kind not in self.KINDS:
+            raise ValueError("Unbekannte Art.")
+        tag, comps, _ = self.KINDS[kind]
+        base = re.sub(r"[^a-z0-9]+", "-", name.lower().translate(str.maketrans("äöüß", "aous"))).strip("-")[:30] or "kalender"
+        slug = f"{base}-{secrets.token_hex(2)}"
+        props = {"tag": tag, "D:displayname": name}
+        if comps:
+            props["C:supported-calendar-component-set"] = comps
+            props["ICAL:calendar-color"] = color or "#D4552C"
+        storage = self.dav._storage
+        with storage.acquire_lock("w", user):
+            storage.create_collection(f"/{user}/{slug}/", props=props)
+        return name
+
+    def _find(self, storage, user, slug):
+        if not re.match(r"^[A-Za-z0-9._-]+$", slug or ""):
+            raise ValueError("Unbekannter Kalender.")
+        cols = list(storage.discover(f"/{user}/{slug}/"))
+        if not cols or not hasattr(cols[0], "get_meta"):
+            raise ValueError("Diesen Kalender gibt es nicht (mehr).")
+        return cols[0]
+
+    def cal_update(self, user, slug, name, color):
+        name, color = self._clean(name, color)
+        storage = self.dav._storage
+        with storage.acquire_lock("w", user):
+            col = self._find(storage, user, slug)
+            meta = dict(col.get_meta() or {})
+            meta["D:displayname"] = name
+            if color and meta.get("tag") == "VCALENDAR":
+                meta["ICAL:calendar-color"] = color
+            col.set_meta(meta)
+        return name
+
+    def cal_delete(self, user, slug):
+        storage = self.dav._storage
+        with storage.acquire_lock("w", user):
+            col = self._find(storage, user, slug)
+            name = (col.get_meta() or {}).get("D:displayname") or slug
+            col.delete()
+        return name
+
     # ---------- /admin ----------
     def admin(self, environ, start_response):
         path = environ.get("PATH_INFO", "")
@@ -161,11 +255,10 @@ class App:
         if sub == "login" and method == "POST":
             f = self._form(environ)
             u = (f.get("user") or "").strip().lower()
-            if st.check(u, f.get("password") or "") and st.is_admin(u):
+            if st.check(u, f.get("password") or ""):
                 return self._redirect(start_response, "/admin/", [self._cookie(u)])
             time.sleep(1.5)
-            msg = "Anmeldung fehlgeschlagen." if not st.check(u, f.get("password") or "") else "Dieser Benutzer ist kein Administrator."
-            return self._html(start_response, page_login(msg), "401 Unauthorized")
+            return self._html(start_response, page_login("Anmeldung fehlgeschlagen."), "401 Unauthorized")
         if not user:
             return self._html(start_response, page_login())
         if sub == "logout":
@@ -173,6 +266,8 @@ class App:
         if sub == "qr.svg":
             q = urllib.parse.parse_qs(environ.get("QUERY_STRING", ""))
             u = (q.get("user") or [""])[0]
+            if u != user and not st.is_admin(user):
+                u = user
             payload = connect_link(self._base_url(environ), u, st.fingerprint() if self.tls else None)
             buf = io.BytesIO()
             segno.make(payload, error="m").save(buf, kind="svg", scale=6, border=2, dark="#221C16")
@@ -186,8 +281,22 @@ class App:
             if not hmac.compare_digest(f.get("csrf", ""), self._csrf(user)):
                 return self._html(start_response, "Ungültige Anfrage.", "403 Forbidden")
             act = f.get("act")
+            admin_acts = {"add", "admin", "delete", "cors"}
             try:
-                if act == "add":
+                if (act in admin_acts or (act == "passwd" and f.get("user") != user)) and not st.is_admin(user):
+                    raise ValueError("Dafür brauchst du Administrator-Rechte.")
+                if act == "cal_add":
+                    n = self.cal_create(user, f.get("name", ""), f.get("kind", "both"), f.get("color", ""))
+                    msg = f"„{n}“ angelegt – erscheint in der App nach dem Aktualisieren."
+                elif act == "cal_edit":
+                    n = self.cal_update(user, f.get("slug", ""), f.get("name", ""), f.get("color", ""))
+                    msg = f"„{n}“ gespeichert."
+                elif act == "cal_del":
+                    if f.get("confirm") != "1":
+                        raise ValueError("Bitte bestätige das Löschen mit dem Häkchen.")
+                    n = self.cal_delete(user, f.get("slug", ""))
+                    msg = f"„{n}“ wurde gelöscht."
+                elif act == "add":
                     if f.get("password") != f.get("password2"):
                         raise ValueError("Die Passwörter stimmen nicht überein.")
                     n = st.add_user(f.get("user", ""), f.get("password", ""), admin=f.get("admin") == "1")
@@ -254,6 +363,11 @@ details{margin-top:6px}summary{cursor:pointer;color:var(--accent);font-weight:60
 .qr{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}.qr img{width:200px;height:200px;border-radius:12px;background:#fff;padding:6px}
 .steps{margin:0;padding-left:20px}.steps li{margin:4px 0}
 .top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit}
+.cal{display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-top:1px solid var(--line)}.cal:first-of-type{border-top:0}
+.calb{flex:1;min-width:0}.dot{flex:none;width:14px;height:14px;border-radius:50%;margin-top:5px}.dot.book{background:none;width:auto;height:auto;margin-top:0;font-style:normal}
+.sws{display:flex;gap:8px;flex-wrap:wrap}.sw input{position:absolute;opacity:0}.sw i{display:block;width:28px;height:28px;border-radius:50%;background:var(--c);cursor:pointer;box-shadow:inset 0 0 0 1px rgba(0,0,0,.1)}
+.sw input:checked+i{box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--ink)}.sw input:focus-visible+i{outline:2px solid var(--accent)}
 """
 
 
@@ -279,40 +393,82 @@ def page_setup(app, err="", f=None):
 
 
 def page_login(err=""):
-    body = f"""<h1>Tag<em>werk</em> Server</h1><p class="sub">Anmelden zur Verwaltung</p>
+    body = f"""<h1>Tag<em>werk</em> Server</h1><p class="sub">Anmelden – mit deinem Tagwerk-Benutzer</p>
 {f'<div class="msg err">{esc(err)}</div>' if err else ''}
 <form class="card" method="post" action="/admin/login"><label for="user">Benutzername</label><input type="text" id="user" name="user" required autocapitalize="none">
 <label for="password">Passwort</label><input type="password" id="password" name="password" required><p></p><button type="submit">Anmelden</button></form>"""
     return layout("Anmelden", body)
 
 
+KIND_LABEL = {"both": "Termine und Aufgaben", "events": "Termine", "tasks": "Aufgabenliste", "contacts": "Adressbuch"}
+COLORS = ["#D4552C", "#E0A030", "#2FA27A", "#1F7AA8", "#7B52C7", "#C2335F", "#5A6B7B", "#8A6A4A"]
+
+
+def connect_html(base, u, fp):
+    return f"""<div class="qr" style="margin-top:10px"><img src="/admin/qr.svg?user={urllib.parse.quote(u)}" alt="QR-Code für {esc(u)}">
+<ol class="steps muted"><li>In Tagwerk: Seitenleiste → <b>CalDAV-Konto verbinden</b> → <b>QR-Code scannen</b> – oder den Code einfach mit der Handy-Kamera scannen</li><li>Nur noch das Passwort eingeben – Adresse, Benutzer und Zertifikat sind schon drin</li><li>Ohne Kamera / am PC: diesen Link ins Adressfeld einfügen<div class="mono" style="margin-top:4px;user-select:all">{esc(connect_link(base, u, fp))}</div></li><li>Oder von Hand: Adresse <code>{esc(base)}</code>, Benutzer <code>{esc(u)}</code>{' – dann den Fingerabdruck vergleichen' if fp else ''}</li></ol></div>"""
+
+
+def color_picker(name, value):
+    value = value or COLORS[0]
+    opts = "".join(f'<label class="sw" style="--c:{c}"><input type="radio" name="{name}" value="{c}" {"checked" if c.upper() == value.upper() else ""}><i></i></label>' for c in COLORS)
+    custom = "" if value.upper() in COLORS else f'<label class="sw" style="--c:{esc(value)}"><input type="radio" name="{name}" value="{esc(value)}" checked><i></i></label>'
+    return f'<div class="sws">{opts}{custom}</div>'
+
+
 def page_dashboard(app, environ, me, msg, err):
     st = app.store
+    is_admin = st.is_admin(me)
     base = app._base_url(environ)
     fp = st.fingerprint() if app.tls else None
     csrf = app._csrf(me)
     hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
     port = environ.get("SERVER_PORT", "")
     addrs = [base] + [f"{'https' if app.tls else 'http'}://{ip}:{port}" for ip in local_ips() if ip not in base]
-    rows = ""
-    for u in st.users():
-        cals, items = st.stats(u)
-        adm = st.is_admin(u)
-        rows += f"""<tr><td><b>{esc(u)}</b>{'<span class="badge">Admin</span>' if adm else ''}{'<span class="badge">du</span>' if u == me else ''}<div class="muted">{cals} Kalender/Listen · {items} Einträge</div>
-<details><summary>Mit der App verbinden</summary><div class="qr" style="margin-top:10px"><img src="/admin/qr.svg?user={urllib.parse.quote(u)}" alt="QR-Code für {esc(u)}">
-<ol class="steps muted"><li>In Tagwerk: Seitenleiste → <b>CalDAV-Konto verbinden</b> → <b>QR-Code scannen</b> – oder den Code einfach mit der Handy-Kamera scannen</li><li>Nur noch das Passwort eingeben – Adresse, Benutzer und Zertifikat sind schon drin</li><li>Ohne Kamera / am PC: diesen Link ins Adressfeld einfügen<div class="mono" style="margin-top:4px;user-select:all">{esc(connect_link(base, u, fp))}</div></li><li>Oder von Hand: Adresse <code>{esc(base)}</code>, Benutzer <code>{esc(u)}</code>{' – dann den Fingerabdruck oben vergleichen' if fp else ''}</li></ol></div></details>
+
+    # ----- Meine Kalender -----
+    cal_rows = ""
+    for c in app.calendars(me):
+        dot = f'<i class="dot" style="background:{esc(c["color"] or "#8A7B6A")}"></i>' if c["kind"] != "contacts" else '<i class="dot book">👤</i>'
+        unit = "Kontakte" if c["kind"] == "contacts" else "Einträge"
+        cal_rows += f"""<div class="cal">{dot}<div class="calb"><b>{esc(c['name'])}</b><div class="muted">{KIND_LABEL[c['kind']]} · {c['count']} {unit}</div>
+<details><summary>Bearbeiten</summary><form method="post" style="margin-top:8px">{hidden}<input type="hidden" name="act" value="cal_edit"><input type="hidden" name="slug" value="{esc(c['slug'])}">
+<label>Name</label><input type="text" name="name" value="{esc(c['name'])}" maxlength="60" required>{'' if c['kind'] == 'contacts' else '<label>Farbe</label>' + color_picker('color', c['color'])}<p></p><button class="ghost">Speichern</button></form></details>
+<details><summary style="color:var(--bad)">Löschen</summary><form method="post" style="margin-top:8px">{hidden}<input type="hidden" name="act" value="cal_del"><input type="hidden" name="slug" value="{esc(c['slug'])}">
+<label style="font-weight:400"><input type="checkbox" name="confirm" value="1" required> „{esc(c['name'])}“ mit allen {c['count']} {unit} endgültig löschen</label><button class="red">Löschen</button></form></details></div></div>"""
+    if not cal_rows:
+        cal_rows = '<p class="muted">Noch keine Kalender.</p>'
+    cal_card = f"""<div class="card"><h2>Meine Kalender</h2>{cal_rows}
+<details style="margin-top:12px" {'open' if not app.calendars(me) else ''}><summary>+ Kalender anlegen</summary><form method="post" style="margin-top:8px">{hidden}<input type="hidden" name="act" value="cal_add">
+<label>Name</label><input type="text" name="name" placeholder="z. B. Arbeit, Familie, Sport" maxlength="60" required>
+<label>Art</label><select name="kind"><option value="both">Termine und Aufgaben</option><option value="events">Nur Termine</option><option value="tasks">Aufgabenliste</option><option value="contacts">Adressbuch</option></select>
+<label>Farbe</label>{color_picker('color', COLORS[3])}<p></p><button>Anlegen</button></form></details>
+<p class="muted">Neue oder geänderte Kalender erscheinen in der Tagwerk-App nach dem Aktualisieren (Symbol beim CalDAV-Konto in der Seitenleiste).</p></div>"""
+
+    # ----- Verbindung -----
+    conn_card = f"""<div class="card"><h2>Mit der App verbinden</h2>{connect_html(base, me, fp)}
+<div class="muted" style="margin-top:12px">Adresse{'n' if len(dict.fromkeys(addrs)) > 1 else ''}: {' · '.join(f'<code>{esc(a)}</code>' for a in dict.fromkeys(addrs))}</div>
+{f'<label>Zertifikat-Fingerabdruck (SHA-256)</label><div class="mono">{esc(fp)}</div>' if fp else '<p class="muted">HTTPS ist aus (TAGWERK_TLS=0) – nur hinter einem Proxy oder VPN mit eigener Verschlüsselung nutzen.</p>'}
+<p class="muted">Von unterwegs nur über VPN (WireGuard oder Tailscale) – den Server nicht offen ins Internet stellen.</p></div>"""
+
+    pw_card = f"""<div class="card"><h2>Mein Passwort</h2><form method="post" class="row">{hidden}<input type="hidden" name="act" value="passwd"><input type="hidden" name="user" value="{esc(me)}">
+<input type="password" name="password" placeholder="Neues Passwort" minlength="8" required><input type="password" name="password2" placeholder="Wiederholen" minlength="8" required><button class="ghost" style="flex:0">Ändern</button></form>
+<p class="muted">Danach in der Tagwerk-App beim CalDAV-Konto das neue Passwort eintragen.</p></div>"""
+
+    admin_cards = ""
+    if is_admin:
+        rows = ""
+        for u in st.users():
+            cals, items = st.stats(u)
+            adm = st.is_admin(u)
+            rows += f"""<tr><td><b>{esc(u)}</b>{'<span class="badge">Admin</span>' if adm else ''}{'<span class="badge">du</span>' if u == me else ''}<div class="muted">{cals} Kalender/Listen · {items} Einträge</div>
+{'' if u == me else f'<details><summary>Mit der App verbinden</summary>{connect_html(base, u, fp)}</details>'}
 <details><summary>Passwort ändern</summary><form method="post" class="row" style="margin-top:8px">{hidden}<input type="hidden" name="act" value="passwd"><input type="hidden" name="user" value="{esc(u)}">
 <input type="password" name="password" placeholder="Neues Passwort" minlength="8" required><input type="password" name="password2" placeholder="Wiederholen" minlength="8" required><button class="ghost" style="flex:0">Ändern</button></form></details></td>
 <td style="width:1%;white-space:nowrap">{'' if u == me else f'''<form method="post">{hidden}<input type="hidden" name="act" value="admin"><input type="hidden" name="user" value="{esc(u)}"><input type="hidden" name="value" value="{'0' if adm else '1'}"><button class="ghost" style="padding:6px 10px;font-size:13px">{'Admin entziehen' if adm else 'Zum Admin machen'}</button></form>
 <details><summary style="color:var(--bad)">Löschen</summary><form method="post">{hidden}<input type="hidden" name="act" value="delete"><input type="hidden" name="user" value="{esc(u)}"><label style="font-weight:400"><input type="checkbox" name="data" value="1"> auch alle Termine, Aufgaben und Kontakte löschen</label><button class="red">Endgültig löschen</button></form></details>'''}</td></tr>"""
-    body = f"""<div class="top"><div><h1>Tag<em>werk</em> Server</h1><p class="sub">Angemeldet als {esc(me)}</p></div><a class="btn ghost" href="/admin/logout">Abmelden</a></div>
-{f'<div class="msg ok">{esc(msg)}</div>' if msg else ''}{f'<div class="msg err">{esc(err)}</div>' if err else ''}
-<div class="card"><h2>Verbindung</h2>
-<p class="muted" style="margin-top:0">In der Tagwerk-App unter „CalDAV-Konto verbinden“ eintragen – auch Thunderbird, DAVx⁵, Apple Kalender &amp; Co. funktionieren.</p>
-{''.join(f'<div><code>{esc(a)}</code></div>' for a in dict.fromkeys(addrs))}
-{f'<label>Zertifikat-Fingerabdruck (SHA-256)</label><div class="mono">{esc(fp)}</div><p class="muted">Der Server nutzt ein selbst erstelltes Zertifikat. Die App fragt beim ersten Verbinden nach – vergleiche dann diesen Fingerabdruck. Am PC im Browser einmal <code>{esc(base)}</code> öffnen und die Warnung bestätigen.</p>' if fp else '<p class="muted">HTTPS ist aus (TAGWERK_TLS=0) – nur hinter einem Proxy oder VPN mit eigener Verschlüsselung nutzen.</p>'}
-<p class="muted">Von unterwegs: nur über VPN (WireGuard oder Tailscale) – den Server nicht offen ins Internet stellen.</p></div>
-<div class="card"><h2>Benutzer</h2><table><tr><th>Name</th><th></th></tr>{rows}</table>
+        admin_cards = f"""<h2 style="margin:28px 0 10px">Verwaltung <span class="badge">Admin</span></h2>
+<div class="card"><h2>Benutzer</h2><p class="muted" style="margin-top:0">Jeder Benutzer meldet sich hier mit seinem eigenen Namen an und verwaltet seine Kalender selbst.</p><table><tr><th>Name</th><th></th></tr>{rows}</table>
 <details style="margin-top:12px"><summary>+ Benutzer anlegen</summary><form method="post" style="margin-top:8px" autocomplete="off">{hidden}<input type="hidden" name="act" value="add">
 <label>Benutzername</label><input type="text" name="user" required autocapitalize="none" placeholder="z. B. anna">
 <div class="row"><div><label>Passwort</label><input type="password" name="password" minlength="8" required></div><div><label>Wiederholen</label><input type="password" name="password2" minlength="8" required></div></div>
@@ -320,4 +476,8 @@ def page_dashboard(app, environ, me, msg, err):
 <div class="card"><h2>Erlaubte Web-Adressen (PC-Version)</h2><p class="muted" style="margin-top:0">Von diesen Adressen darf die Tagwerk-Web-App im Browser auf den Server zugreifen (eine pro Zeile).</p>
 <form method="post">{hidden}<input type="hidden" name="act" value="cors"><textarea name="origins">{esc(chr(10).join(st.cfg.get('cors_origins', [])))}</textarea><p></p><button class="ghost">Speichern</button></form></div>
 <div class="card"><h2>Info</h2><div class="muted">Version {esc(__version__)} · Daten in <code>{esc(st.dir)}</code></div></div>"""
-    return layout("Verwaltung", body)
+
+    body = f"""<div class="top"><div><h1>Tag<em>werk</em> Server</h1><p class="sub">Angemeldet als {esc(me)}{' · Administrator' if is_admin else ''}</p></div><a class="btn ghost" href="/admin/logout">Abmelden</a></div>
+{f'<div class="msg ok">{esc(msg)}</div>' if msg else ''}{f'<div class="msg err">{esc(err)}</div>' if err else ''}
+{cal_card}{conn_card}{'' if is_admin else pw_card}{admin_cards}"""
+    return layout("Mein Konto", body)

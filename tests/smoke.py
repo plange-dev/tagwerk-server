@@ -42,4 +42,18 @@ with tempfile.TemporaryDirectory() as d:
     assert s == 207 and "Persönlich".encode() in body and b"Aufgaben" in body, (s, body[:300])
     s, _, _ = call(app, "PROPFIND", "/test/", b"", {"Depth": "0", "Authorization": "Basic " + base64.b64encode(b"test:falsch").decode()})
     assert s == 401, s
+    # Kalender anlegen, umbenennen, löschen
+    n = app.cal_create("test", "Arbeit", "events", "#1F7AA8")
+    cals = {c["name"]: c for c in app.calendars("test")}
+    assert "Arbeit" in cals and cals["Arbeit"]["kind"] == "events", cals
+    app.cal_update("test", cals["Arbeit"]["slug"], "Job", "#C2335F")
+    cals = {c["name"]: c for c in app.calendars("test")}
+    assert "Job" in cals and cals["Job"]["color"] == "#C2335F", cals
+    app.cal_delete("test", cals["Job"]["slug"])
+    assert "Job" not in {c["name"] for c in app.calendars("test")}
+    try:
+        app.cal_delete("test", "../x")
+        raise AssertionError("ungültiger Name wurde akzeptiert")
+    except ValueError:
+        pass
     print("Selbsttest ok")

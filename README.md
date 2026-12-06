@@ -6,7 +6,8 @@ sparsam genug für einen Raspberry Pi, einen kleinen Proxmox-Container oder ein 
 - **CalDAV & CardDAV** (auf Basis von [Radicale](https://radicale.org)) – funktioniert mit Tagwerk, aber auch mit
   Thunderbird, DAVx⁵, Apple Kalender, Tasks.org u. a.
 - **Einrichtung im Browser**: Administrator, Benutzer und Passwörter – ohne Terminal
-- Jeder neue Benutzer bekommt die Kalender **Persönlich** und **Aufgaben** und das Adressbuch **Kontakte**
+- Jeder neue Benutzer bekommt die Kalender **Persönlich** und **Aufgaben** und das Adressbuch **Kontakte** –
+  und kann sich unter `/admin/` mit seinem eigenen Namen anmelden und **weitere Kalender, Aufgabenlisten und Adressbücher selbst anlegen, umbenennen, umfärben und löschen**
 - **HTTPS** von Anfang an (selbst erstelltes Zertifikat, die Tagwerk-App vertraut ihm per Fingerabdruck)
 - Keine Datenbank: alle Daten sind normale Dateien (`.ics`, `.vcf`) – Backup = Ordner kopieren
 - Braucht ca. **50–80 MB RAM**
