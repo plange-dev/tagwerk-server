@@ -21,3 +21,6 @@ tagwerk-server = "tagwerk_server.__main__:main"
 
 [tool.setuptools]
 packages = ["tagwerk_server"]
+
+[tool.setuptools.package-data]
+tagwerk_server = ["static/*"]

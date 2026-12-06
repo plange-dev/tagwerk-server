@@ -1,5 +1,6 @@
 """WSGI-Anwendung: Radicale (CalDAV/CardDAV) + Einrichtungsseite unter /admin/."""
 import base64
+import os
 import hashlib
 import re
 import secrets
@@ -19,6 +20,8 @@ from .store import Store, local_ips
 DAV_METHODS = "GET, HEAD, POST, PUT, DELETE, OPTIONS, PROPFIND, PROPPATCH, REPORT, MKCOL, MKCALENDAR, MOVE, COPY"
 DAV_HEADERS = "Authorization, Content-Type, Depth, If-Match, If-None-Match, Prefer, Destination, Overwrite"
 SESSION_TTL = 12 * 3600
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+STATIC = {"favicon.ico": "image/x-icon", "icon-32.png": "image/png", "icon-192.png": "image/png", "apple-touch-icon.png": "image/png"}
 
 
 def ver_label():
@@ -54,6 +57,9 @@ class App:
         method = environ.get("REQUEST_METHOD", "GET").upper()
         origin = environ.get("HTTP_ORIGIN")
         cors = self._cors(origin)
+        name = path.rsplit("/", 1)[-1]
+        if method in ("GET", "HEAD") and name in STATIC and path in ("/" + name, "/admin/" + name):
+            return self._static(start_response, name)
         if path == "/admin" or path.startswith("/admin/"):
             return self.admin(environ, start_response)
         if method == "OPTIONS" and origin and environ.get("HTTP_ACCESS_CONTROL_REQUEST_METHOD"):
@@ -68,6 +74,16 @@ class App:
             extra = [h for h in cors if h[0].lower() not in names]
             return start_response(status, list(headers) + extra, exc_info) if exc_info else start_response(status, list(headers) + extra)
         return self.dav(environ, sr)
+
+    def _static(self, start_response, name):
+        try:
+            with open(os.path.join(STATIC_DIR, name), "rb") as f:
+                data = f.read()
+        except OSError:
+            start_response("404 Not Found", [("Content-Length", "0")])
+            return [b""]
+        start_response("200 OK", [("Content-Type", STATIC[name]), ("Content-Length", str(len(data))), ("Cache-Control", "public, max-age=86400")])
+        return [data]
 
     def _cors(self, origin):
         if not origin or origin not in self.store.cfg.get("cors_origins", []):
@@ -377,7 +393,9 @@ select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:1
 
 def layout(title, body):
     return f"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{esc(title)} – Tagwerk Server</title><style>{CSS}</style></head><body><main>{body}
+<title>{esc(title)} – Tagwerk Server</title>
+<link rel="icon" href="/admin/favicon.ico" sizes="any"><link rel="icon" type="image/png" sizes="32x32" href="/admin/icon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/admin/icon-192.png"><link rel="apple-touch-icon" href="/admin/apple-touch-icon.png"><meta name="theme-color" content="#D4552C"><style>{CSS}</style></head><body><main>{body}
 <p class="muted" style="margin-top:30px">Tagwerk Server {esc(ver_label())} · <a href="https://github.com/plange-dev/tagwerk-server" style="color:var(--accent)">github.com/plange-dev/tagwerk-server</a></p></main></body></html>"""
 
 
