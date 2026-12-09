@@ -1,5 +1,6 @@
 """WSGI-Anwendung: Radicale (CalDAV/CardDAV) + Einrichtungsseite unter /admin/."""
 import base64
+import json
 import os
 import hashlib
 import re
@@ -15,6 +16,7 @@ from radicale import Application as RadicaleApp
 from radicale import config as rconfig
 
 from . import __channel__, __version__
+from .notes import NotesDav
 from .store import Store, local_ips
 
 DAV_METHODS = "GET, HEAD, POST, PUT, DELETE, OPTIONS, PROPFIND, PROPPATCH, REPORT, MKCOL, MKCALENDAR, MOVE, COPY"
@@ -49,6 +51,7 @@ class App:
         self.store = Store(data_dir)
         self.tls = tls
         self.dav = make_radicale(self.store)
+        self.notes = NotesDav(self.store)
         self.store.setup_token()
 
     # ---------- WSGI ----------
@@ -65,6 +68,13 @@ class App:
         if method == "OPTIONS" and origin and environ.get("HTTP_ACCESS_CONTROL_REQUEST_METHOD"):
             start_response("204 No Content", cors + [("Content-Length", "0")])
             return [b""]
+        if path == "/.well-known/tagwerk":
+            # So erkennt die App den Tagwerk Server und den Notizen-Ordner
+            body = json.dumps({"server": "tagwerk", "version": __version__, "notes": "/notes/{user}/"}).encode()
+            start_response("200 OK", cors + [("Content-Type", "application/json"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store")])
+            return [body]
+        if path == "/notes" or path.startswith("/notes/"):
+            return self.notes(environ, start_response, cors)
         if path in ("/", "") and method in ("GET", "HEAD") and "HTTP_AUTHORIZATION" not in environ:
             start_response("302 Found", [("Location", "/admin/"), ("Content-Length", "0")])
             return [b""]
@@ -465,7 +475,8 @@ def page_dashboard(app, environ, me, msg, err):
 <label>Name</label><input type="text" name="name" placeholder="z. B. Arbeit, Familie, Sport" maxlength="60" required>
 <label>Art</label><select name="kind"><option value="both">Termine und Aufgaben</option><option value="events">Nur Termine</option><option value="tasks">Aufgabenliste</option><option value="contacts">Adressbuch</option></select>
 <label>Farbe</label>{color_picker('color', COLORS[3])}<p></p><button>Anlegen</button></form></details>
-<p class="muted">Neue oder geänderte Kalender erscheinen in der Tagwerk-App nach dem Aktualisieren (Symbol beim CalDAV-Konto in der Seitenleiste).</p></div>"""
+<p class="muted">Neue oder geänderte Kalender erscheinen in der Tagwerk-App nach dem Aktualisieren (Symbol beim CalDAV-Konto in der Seitenleiste).</p>
+<div class="cal"><i class="dot book">📝</i><div class="calb"><b>Notizen</b><div class="muted">{app.notes.count(me)} Notizen als .md-Dateien · Ordner <code>{esc(base)}/notes/{esc(me)}/</code> – in der Tagwerk-App unter Notizen → Synchronisieren</div></div></div></div>"""
 
     # ----- Verbindung -----
     conn_card = f"""<div class="card"><h2>Mit der App verbinden</h2>{connect_html(base, me, fp)}
