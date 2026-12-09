@@ -14,6 +14,8 @@ sparsam genug für einen Raspberry Pi, einen kleinen Proxmox-Container oder ein 
 
 > **Zugriff von unterwegs nur per VPN** (WireGuard oder Tailscale). Den Server bitte nicht per Portfreigabe offen ins Internet stellen.
 
+> 🗺️ **[Roadmap](https://github.com/plange-dev/tagwerk/blob/main/ROADMAP.md)** – was fertig ist, was als Nächstes kommt und was geplant ist (App und Server).
+
 ## Installieren
 
 ### 1. Proxmox – als LXC-Container (empfohlen)
