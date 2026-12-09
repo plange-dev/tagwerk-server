@@ -172,6 +172,9 @@ class Store:
             p = os.path.join(self.collections, "collection-root", user)
             if os.path.isdir(p):
                 shutil.rmtree(p)
+            n = os.path.join(self.dir, "notes", user)
+            if os.path.isdir(n):
+                shutil.rmtree(n)
 
     # ---------- Standard-Kalender für neue Benutzer ----------
     def create_defaults(self, user):

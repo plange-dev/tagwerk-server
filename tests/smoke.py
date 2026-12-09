@@ -56,4 +56,23 @@ with tempfile.TemporaryDirectory() as d:
         raise AssertionError("ungültiger Name wurde akzeptiert")
     except ValueError:
         pass
+    # Notizen-Ordner
+    s, _, body = call(app, "GET", "/.well-known/tagwerk")
+    assert s == 200 and b'"notes"' in body, (s, body)
+    h = {"Authorization": auth}
+    s, hd, _ = call(app, "PUT", "/notes/test/Idee.md", "Idee\n- [ ] testen".encode(), dict(h, **{"If-None-Match": "*"}))
+    assert s == 201, s
+    etag = {k.lower(): v for k, v in hd.items()}["etag"]
+    s, _, _ = call(app, "PUT", "/notes/test/Idee.md", b"x", dict(h, **{"If-Match": '"alt"'}))
+    assert s == 412, s
+    s, _, body = call(app, "PROPFIND", "/notes/test/", b"", dict(h, Depth="1"))
+    assert s == 207 and b"Idee.md" in body and etag.encode() in body, (s, body[:300])
+    s, _, _ = call(app, "MOVE", "/notes/test/Idee.md", b"", dict(h, Destination="http://x/notes/test/Neu.md"))
+    assert s == 201, s
+    s, _, body = call(app, "GET", "/notes/test/Neu.md", b"", h)
+    assert s == 200 and body.startswith("Idee".encode()), (s, body)
+    s, _, _ = call(app, "GET", "/notes/andere/Neu.md", b"", h)
+    assert s == 403, s
+    s, _, _ = call(app, "DELETE", "/notes/test/Neu.md", b"", h)
+    assert s == 204, s
     print("Selbsttest ok")

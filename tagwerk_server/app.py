@@ -1,5 +1,7 @@
 """WSGI-Anwendung: Radicale (CalDAV/CardDAV) + Einrichtungsseite unter /admin/."""
 import base64
+import json
+import os
 import hashlib
 import re
 import secrets
@@ -14,11 +16,14 @@ from radicale import Application as RadicaleApp
 from radicale import config as rconfig
 
 from . import __channel__, __version__
+from .notes import NotesDav
 from .store import Store, local_ips
 
 DAV_METHODS = "GET, HEAD, POST, PUT, DELETE, OPTIONS, PROPFIND, PROPPATCH, REPORT, MKCOL, MKCALENDAR, MOVE, COPY"
 DAV_HEADERS = "Authorization, Content-Type, Depth, If-Match, If-None-Match, Prefer, Destination, Overwrite"
 SESSION_TTL = 12 * 3600
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+STATIC = {"favicon.ico": "image/x-icon", "icon-32.png": "image/png", "icon-192.png": "image/png", "apple-touch-icon.png": "image/png"}
 
 
 def ver_label():
@@ -46,6 +51,7 @@ class App:
         self.store = Store(data_dir)
         self.tls = tls
         self.dav = make_radicale(self.store)
+        self.notes = NotesDav(self.store)
         self.store.setup_token()
 
     # ---------- WSGI ----------
@@ -54,11 +60,21 @@ class App:
         method = environ.get("REQUEST_METHOD", "GET").upper()
         origin = environ.get("HTTP_ORIGIN")
         cors = self._cors(origin)
+        name = path.rsplit("/", 1)[-1]
+        if method in ("GET", "HEAD") and name in STATIC and path in ("/" + name, "/admin/" + name):
+            return self._static(start_response, name)
         if path == "/admin" or path.startswith("/admin/"):
             return self.admin(environ, start_response)
         if method == "OPTIONS" and origin and environ.get("HTTP_ACCESS_CONTROL_REQUEST_METHOD"):
             start_response("204 No Content", cors + [("Content-Length", "0")])
             return [b""]
+        if path == "/.well-known/tagwerk":
+            # So erkennt die App den Tagwerk Server und den Notizen-Ordner
+            body = json.dumps({"server": "tagwerk", "version": __version__, "notes": "/notes/{user}/"}).encode()
+            start_response("200 OK", cors + [("Content-Type", "application/json"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store")])
+            return [body]
+        if path == "/notes" or path.startswith("/notes/"):
+            return self.notes(environ, start_response, cors)
         if path in ("/", "") and method in ("GET", "HEAD") and "HTTP_AUTHORIZATION" not in environ:
             start_response("302 Found", [("Location", "/admin/"), ("Content-Length", "0")])
             return [b""]
@@ -68,6 +84,16 @@ class App:
             extra = [h for h in cors if h[0].lower() not in names]
             return start_response(status, list(headers) + extra, exc_info) if exc_info else start_response(status, list(headers) + extra)
         return self.dav(environ, sr)
+
+    def _static(self, start_response, name):
+        try:
+            with open(os.path.join(STATIC_DIR, name), "rb") as f:
+                data = f.read()
+        except OSError:
+            start_response("404 Not Found", [("Content-Length", "0")])
+            return [b""]
+        start_response("200 OK", [("Content-Type", STATIC[name]), ("Content-Length", str(len(data))), ("Cache-Control", "public, max-age=86400")])
+        return [data]
 
     def _cors(self, origin):
         if not origin or origin not in self.store.cfg.get("cors_origins", []):
@@ -377,7 +403,9 @@ select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:1
 
 def layout(title, body):
     return f"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{esc(title)} – Tagwerk Server</title><style>{CSS}</style></head><body><main>{body}
+<title>{esc(title)} – Tagwerk Server</title>
+<link rel="icon" href="/admin/favicon.ico" sizes="any"><link rel="icon" type="image/png" sizes="32x32" href="/admin/icon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/admin/icon-192.png"><link rel="apple-touch-icon" href="/admin/apple-touch-icon.png"><meta name="theme-color" content="#D4552C"><style>{CSS}</style></head><body><main>{body}
 <p class="muted" style="margin-top:30px">Tagwerk Server {esc(ver_label())} · <a href="https://github.com/plange-dev/tagwerk-server" style="color:var(--accent)">github.com/plange-dev/tagwerk-server</a></p></main></body></html>"""
 
 
@@ -447,7 +475,8 @@ def page_dashboard(app, environ, me, msg, err):
 <label>Name</label><input type="text" name="name" placeholder="z. B. Arbeit, Familie, Sport" maxlength="60" required>
 <label>Art</label><select name="kind"><option value="both">Termine und Aufgaben</option><option value="events">Nur Termine</option><option value="tasks">Aufgabenliste</option><option value="contacts">Adressbuch</option></select>
 <label>Farbe</label>{color_picker('color', COLORS[3])}<p></p><button>Anlegen</button></form></details>
-<p class="muted">Neue oder geänderte Kalender erscheinen in der Tagwerk-App nach dem Aktualisieren (Symbol beim CalDAV-Konto in der Seitenleiste).</p></div>"""
+<p class="muted">Neue oder geänderte Kalender erscheinen in der Tagwerk-App nach dem Aktualisieren (Symbol beim CalDAV-Konto in der Seitenleiste).</p>
+<div class="cal"><i class="dot book">📝</i><div class="calb"><b>Notizen</b><div class="muted">{app.notes.count(me)} Notizen als .md-Dateien · Ordner <code>{esc(base)}/notes/{esc(me)}/</code> – in der Tagwerk-App unter Notizen → Synchronisieren</div></div></div></div>"""
 
     # ----- Verbindung -----
     conn_card = f"""<div class="card"><h2>Mit der App verbinden</h2>{connect_html(base, me, fp)}
