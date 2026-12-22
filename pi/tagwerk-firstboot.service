@@ -1,0 +1,12 @@
+[Unit]
+Description=Tagwerk Server – Einrichtungshinweise auf die Boot-Partition schreiben
+After=tagwerk-server.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tagwerk-firstboot
+TimeoutStartSec=240
+
+[Install]
+WantedBy=multi-user.target

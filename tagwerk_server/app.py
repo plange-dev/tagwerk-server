@@ -35,11 +35,14 @@ def esc(x):
 
 
 def make_radicale(store):
+    from . import rights
+    rights.STORE = store
+    store.apply_shared()
     conf = rconfig.load()
     conf.update({
         "auth": {"type": "htpasswd", "htpasswd_filename": store.htpasswd, "htpasswd_encryption": "bcrypt", "delay": "1"},
         "storage": {"filesystem_folder": store.collections},
-        "rights": {"type": "owner_only"},
+        "rights": {"type": "tagwerk_server.rights"},
         "web": {"type": "none"},
         "logging": {"level": "warning"},
     }, "tagwerk", privileged=True)
@@ -78,6 +81,12 @@ class App:
         if path in ("/", "") and method in ("GET", "HEAD") and "HTTP_AUTHORIZATION" not in environ:
             start_response("302 Found", [("Location", "/admin/"), ("Content-Length", "0")])
             return [b""]
+
+        parts = [p for p in path.split("/") if p]
+        if method in ("DELETE", "MOVE") and len(parts) == 2 and parts[1].startswith("geteilt-"):
+            body = "Geteilte Kalender verwaltet der Administrator auf der Verwaltungsseite.".encode()
+            start_response("403 Forbidden", cors + [("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(body)))])
+            return [body]
 
         def sr(status, headers, exc_info=None):
             names = {h[0].lower() for h in headers}
@@ -197,7 +206,8 @@ class App:
                     count = 0
                 slug = path.strip("/").split("/")[-1]
                 out.append({"slug": slug, "name": meta.get("D:displayname") or slug,
-                            "color": (meta.get("ICAL:calendar-color") or "")[:7], "kind": self._kind_of(meta), "count": count})
+                            "color": (meta.get("ICAL:calendar-color") or "")[:7], "kind": self._kind_of(meta), "count": count,
+                            "shared": self.store.shared_perm(user, slug) if slug.startswith("geteilt-") else None})
         order = {"both": 0, "events": 1, "tasks": 2, "contacts": 3}
         return sorted(out, key=lambda c: (order[c["kind"]], c["name"].lower()))
 
@@ -230,6 +240,8 @@ class App:
     def _find(self, storage, user, slug):
         if not re.match(r"^[A-Za-z0-9._-]+$", slug or ""):
             raise ValueError("Unbekannter Kalender.")
+        if slug.startswith("geteilt-"):
+            raise ValueError("Geteilte Kalender ändert der Administrator unter „Geteilte Kalender“.")
         cols = list(storage.discover(f"/{user}/{slug}/"))
         if not cols or not hasattr(cols[0], "get_meta"):
             raise ValueError("Diesen Kalender gibt es nicht (mehr).")
@@ -253,6 +265,26 @@ class App:
             col = self._find(storage, user, slug)
             name = (col.get_meta() or {}).get("D:displayname") or slug
             col.delete()
+        return name
+
+    @staticmethod
+    def _members(f):
+        return {k[2:]: v for k, v in f.items() if k.startswith("m_") and v in ("r", "rw")}
+
+    def shared_update(self, sid, name, color):
+        name, color = self._clean(name, color)
+        if sid not in self.store.shared():
+            raise ValueError("Diesen geteilten Kalender gibt es nicht (mehr).")
+        storage = self.dav._storage
+        with storage.acquire_lock("w"):
+            meta = self.store.shared_meta(sid)
+            meta["D:displayname"] = name
+            if color and meta.get("tag") == "VCALENDAR":
+                meta["ICAL:calendar-color"] = color
+            p = os.path.join(self.store.shared_dir, sid, ".Radicale.props")
+            with open(p + ".tmp", "w", encoding="utf-8") as fh:
+                json.dump(meta, fh, ensure_ascii=False)
+            os.replace(p + ".tmp", p)
         return name
 
     # ---------- /admin ----------
@@ -311,7 +343,7 @@ class App:
             if not hmac.compare_digest(f.get("csrf", ""), self._csrf(user)):
                 return self._html(start_response, "Ungültige Anfrage.", "403 Forbidden")
             act = f.get("act")
-            admin_acts = {"add", "admin", "delete", "cors"}
+            admin_acts = {"add", "admin", "delete", "cors", "sh_add", "sh_edit", "sh_del"}
             try:
                 if (act in admin_acts or (act == "passwd" and f.get("user") != user)) and not st.is_admin(user):
                     raise ValueError("Dafür brauchst du Administrator-Rechte.")
@@ -326,10 +358,27 @@ class App:
                         raise ValueError("Bitte bestätige das Löschen mit dem Häkchen.")
                     n = self.cal_delete(user, f.get("slug", ""))
                     msg = f"„{n}“ wurde gelöscht."
+                elif act == "sh_add":
+                    sid, n = st.shared_create(f.get("name", ""), f.get("kind", "events"), f.get("color", ""), self._members(f))
+                    msg = f"Geteilter Kalender „{n}“ angelegt – erscheint bei den Mitgliedern nach dem Aktualisieren."
+                elif act == "sh_edit":
+                    sid = f.get("sid", "")
+                    n = self.shared_update(sid, f.get("name", ""), f.get("color", ""))
+                    st.shared_set_members(sid, self._members(f))
+                    msg = f"„{n}“ gespeichert."
+                elif act == "sh_del":
+                    if f.get("confirm") != "1":
+                        raise ValueError("Bitte bestätige das Löschen mit dem Häkchen.")
+                    n = st.shared_meta(f.get("sid", "")).get("D:displayname") or f.get("sid", "")
+                    storage = self.dav._storage
+                    with storage.acquire_lock("w", user):
+                        st.shared_delete(f.get("sid", ""))
+                    msg = f"Geteilter Kalender „{n}“ wurde gelöscht."
                 elif act == "add":
                     if f.get("password") != f.get("password2"):
                         raise ValueError("Die Passwörter stimmen nicht überein.")
                     n = st.add_user(f.get("user", ""), f.get("password", ""), admin=f.get("admin") == "1")
+                    st.apply_shared()
                     msg = f"Benutzer „{n}“ angelegt – mit den Kalendern Persönlich, Aufgaben und dem Adressbuch Kontakte."
                 elif act == "passwd":
                     if f.get("password") != f.get("password2"):
@@ -448,6 +497,47 @@ def color_picker(name, value):
     return f'<div class="sws">{opts}{custom}</div>'
 
 
+PERM_LABEL = {"": "kein Zugriff", "r": "nur lesen", "rw": "lesen und schreiben"}
+
+
+def member_fields(users, members):
+    rows = ""
+    for u in users:
+        cur = members.get(u, "")
+        opts = "".join(f'<option value="{k}" {"selected" if k == cur else ""}>{v}</option>' for k, v in PERM_LABEL.items())
+        rows += f'<div class="row" style="margin:4px 0"><span style="flex:1">{esc(u)}</span><select name="m_{esc(u)}" style="flex:1.3">{opts}</select></div>'
+    return rows
+
+
+def shared_card(app, hidden):
+    st = app.store
+    users = st.users()
+    rows = ""
+    for sid, sh in sorted(st.shared().items(), key=lambda kv: (st.shared_meta(kv[0]).get("D:displayname") or "").lower()):
+        meta = st.shared_meta(sid)
+        kind = app._kind_of(meta)
+        name = meta.get("D:displayname") or sid
+        color = (meta.get("ICAL:calendar-color") or "")[:7]
+        mem = sh.get("members", {})
+        who = ", ".join(f"{esc(u)}{'' if p == 'rw' else ' (lesen)'}" for u, p in sorted(mem.items())) or "noch niemand"
+        dot = f'<i class="dot" style="background:{esc(color or "#8A7B6A")}"></i>' if kind != "contacts" else '<i class="dot book">👥</i>'
+        n = st.shared_count(sid)
+        rows += f"""<div class="cal">{dot}<div class="calb"><b>{esc(name)}</b><div class="muted">{KIND_LABEL[kind]} · {n} Einträge · {who}</div>
+<details><summary>Bearbeiten und Mitglieder</summary><form method="post" style="margin-top:8px">{hidden}<input type="hidden" name="act" value="sh_edit"><input type="hidden" name="sid" value="{esc(sid)}">
+<label>Name</label><input type="text" name="name" value="{esc(name)}" maxlength="60" required>{'' if kind == 'contacts' else '<label>Farbe</label>' + color_picker('color', color)}
+<label>Mitglieder</label>{member_fields(users, mem)}<p></p><button class="ghost">Speichern</button></form></details>
+<details><summary style="color:var(--bad)">Löschen</summary><form method="post" style="margin-top:8px">{hidden}<input type="hidden" name="act" value="sh_del"><input type="hidden" name="sid" value="{esc(sid)}">
+<label style="font-weight:400"><input type="checkbox" name="confirm" value="1" required> „{esc(name)}“ für alle Mitglieder mit allen {n} Einträgen endgültig löschen</label><button class="red">Löschen</button></form></details></div></div>"""
+    if not rows:
+        rows = '<p class="muted">Noch keine geteilten Kalender.</p>'
+    return f"""<div class="card"><h2>Geteilte Kalender</h2><p class="muted" style="margin-top:0">Ein gemeinsamer Kalender, eine Aufgabenliste oder ein Adressbuch für mehrere Benutzer – z. B. „Familie“. Jedes Mitglied sieht ihn in der App bei seinen Kalendern; wer „nur lesen“ hat, kann nichts ändern.</p>{rows}
+<details style="margin-top:12px"><summary>+ Geteilten Kalender anlegen</summary><form method="post" style="margin-top:8px">{hidden}<input type="hidden" name="act" value="sh_add">
+<label>Name</label><input type="text" name="name" placeholder="z. B. Familie, Müllabfuhr, Einkauf" maxlength="60" required>
+<label>Art</label><select name="kind"><option value="events">Termine</option><option value="both">Termine und Aufgaben</option><option value="tasks">Aufgabenliste</option><option value="contacts">Adressbuch</option></select>
+<label>Farbe</label>{color_picker('color', COLORS[4])}
+<label>Mitglieder</label>{member_fields(users, {u: 'rw' for u in users})}<p></p><button>Anlegen</button></form></details></div>"""
+
+
 def page_dashboard(app, environ, me, msg, err):
     st = app.store
     is_admin = st.is_admin(me)
@@ -463,6 +553,9 @@ def page_dashboard(app, environ, me, msg, err):
     for c in app.calendars(me):
         dot = f'<i class="dot" style="background:{esc(c["color"] or "#8A7B6A")}"></i>' if c["kind"] != "contacts" else '<i class="dot book">👤</i>'
         unit = "Kontakte" if c["kind"] == "contacts" else "Einträge"
+        if c.get("shared"):
+            cal_rows += f"""<div class="cal">{dot}<div class="calb"><b>{esc(c['name'])}</b><span class="badge">👥 geteilt</span><div class="muted">{KIND_LABEL[c['kind']]} · {c['count']} {unit} · {'du kannst lesen und schreiben' if c['shared'] == 'rw' else 'nur lesen'}</div></div></div>"""
+            continue
         cal_rows += f"""<div class="cal">{dot}<div class="calb"><b>{esc(c['name'])}</b><div class="muted">{KIND_LABEL[c['kind']]} · {c['count']} {unit}</div>
 <details><summary>Bearbeiten</summary><form method="post" style="margin-top:8px">{hidden}<input type="hidden" name="act" value="cal_edit"><input type="hidden" name="slug" value="{esc(c['slug'])}">
 <label>Name</label><input type="text" name="name" value="{esc(c['name'])}" maxlength="60" required>{'' if c['kind'] == 'contacts' else '<label>Farbe</label>' + color_picker('color', c['color'])}<p></p><button class="ghost">Speichern</button></form></details>
@@ -506,6 +599,7 @@ def page_dashboard(app, environ, me, msg, err):
 <label>Benutzername</label><input type="text" name="user" required autocapitalize="none" placeholder="z. B. anna">
 <div class="row"><div><label>Passwort</label><input type="password" name="password" minlength="8" required></div><div><label>Wiederholen</label><input type="password" name="password2" minlength="8" required></div></div>
 <label style="font-weight:400"><input type="checkbox" name="admin" value="1"> darf den Server verwalten (Admin)</label><p></p><button>Anlegen</button></form></details></div>
+{shared_card(app, hidden)}
 <div class="card"><h2>Erlaubte Web-Adressen (PC-Version)</h2><p class="muted" style="margin-top:0">Von diesen Adressen darf die Tagwerk-Web-App im Browser auf den Server zugreifen (eine pro Zeile).</p>
 <form method="post">{hidden}<input type="hidden" name="act" value="cors"><textarea name="origins">{esc(chr(10).join(st.cfg.get('cors_origins', [])))}</textarea><p></p><button class="ghost">Speichern</button></form></div>
 <div class="card"><h2>Info</h2><div class="muted">Version {esc(ver_label())} · Daten in <code>{esc(st.dir)}</code></div></div>"""
