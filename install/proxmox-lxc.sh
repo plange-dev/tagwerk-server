@@ -82,7 +82,7 @@ TSTORES=$(pvesm status -content vztmpl 2>/dev/null | awk 'NR>1 && $3=="active"{p
 [ -n "$STORES" ] || die "Kein aktiver Speicher für Container gefunden."
 [ -n "$TSTORES" ] || die "Kein aktiver Speicher für Vorlagen (vztmpl) gefunden."
 STORAGE="${STORAGE:-$(echo "$STORES" | head -1 | cut -d'|' -f1)}"
-TPL_STORAGE="${TPL_STORAGE:-$(echo "$TSTORES" | grep -m1 '^local|' | cut -d'|' -f1 || true)}"
+TPL_STORAGE="${TPL_STORAGE:-$(grep -m1 '^local|' <<<"$TSTORES" | cut -d'|' -f1 || true)}"
 TPL_STORAGE="${TPL_STORAGE:-$(echo "$TSTORES" | head -1 | cut -d'|' -f1)}"
 
 # ---------- Betriebssystem: neueste Debian- bzw. Ubuntu-Vorlage ----------
@@ -145,7 +145,7 @@ container_settings(){
 # ---------- Einstellungen: Netzwerk ----------
 network_settings(){
   BRIDGE=$(ask_input "Netzwerk-Bridge" "Bridge (z. B. vmbr0):" "$BRIDGE")
-  if ask_menu "IPv4" "Wie bekommt der Container seine Adresse?" "$([ "$IP" = dhcp ] && echo dhcp || echo static)" dhcp "Automatisch (DHCP)" static "Feste IP-Adresse" | grep -q static; then
+  if [ "$(ask_menu "IPv4" "Wie bekommt der Container seine Adresse?" "$([ "$IP" = dhcp ] && echo dhcp || echo static)" dhcp "Automatisch (DHCP)" static "Feste IP-Adresse")" = static ]; then
     IP=$(ask_input "Feste IP" "IP-Adresse mit Präfix, z. B. 192.168.1.50/24:" "$([ "$IP" = dhcp ] && echo "" || echo "$IP")")
     [[ "$IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || die "Ungültige IP-Adresse (Format 192.168.1.50/24)."
     GW=$(ask_input "Gateway" "Gateway, z. B. 192.168.1.1:" "$GW")
@@ -219,7 +219,7 @@ printf '  %sID%s %s  %sName%s %s  %sCPU%s %s  %sRAM%s %s MB  %sDisk%s %s GB  %sI
   "$BOLD" "$CL" "$CTID" "$BOLD" "$CL" "$HN" "$BOLD" "$CL" "$CORES" "$BOLD" "$CL" "$RAM" "$BOLD" "$CL" "$DISK" "$BOLD" "$CL" "$IP"
 
 # ---------- Vorlage ----------
-if ! pveam list "$TPL_STORAGE" 2>/dev/null | grep -q "$TPL"; then
+if ! grep -q "$TPL" <<<"$(pveam list "$TPL_STORAGE" 2>/dev/null)"; then
   msg_info "Lade $OS_LABEL ($TPL)"
   pveam download "$TPL_STORAGE" "$TPL" >/dev/null
 fi

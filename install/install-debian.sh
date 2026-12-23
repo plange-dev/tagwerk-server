@@ -5,6 +5,7 @@
 #    sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/plange-dev/tagwerk-server/main/install/install-debian.sh)"
 #  Nochmal ausführen = Update (Daten bleiben erhalten).
 #  Ohne Rückfragen: NONINTERACTIVE=1, Werte per TW_PORT TW_TLS TW_ADMIN TW_PASS TW_TS TW_TSKEY
+#  Für das Raspberry-Pi-Image: TW_IMAGE=1 (nur installieren, nichts starten), TW_WHEEL=<lokale .whl>
 # ─────────────────────────────────────────────────────────────────────────────
 set -Eeuo pipefail
 
@@ -38,8 +39,9 @@ TW_PORT="${TW_PORT:-5232}"; TW_TLS="${TW_TLS:-1}"
 TW_ADMIN="${TW_ADMIN:-}"; TW_PASS="${TW_PASS:-}"; TW_TS="${TW_TS:-no}"; TW_TSKEY="${TW_TSKEY:-}"
 TW_HOSTNAME="${TW_HOSTNAME:-$(hostname)}"
 
+TW_IMAGE="${TW_IMAGE:-}"; TW_WHEEL="${TW_WHEEL:-}"
 INTERACTIVE=1
-{ [ -z "${NONINTERACTIVE:-}" ] && [ -t 0 ] && [ -t 1 ]; } || INTERACTIVE=0
+{ [ -z "${NONINTERACTIVE:-}" ] && [ -z "$TW_IMAGE" ] && [ -t 0 ] && [ -t 1 ]; } || INTERACTIVE=0
 
 # ---------- Fragen beim Erstinstallieren ----------
 if [ "$INTERACTIVE" = 1 ] && [ "$UPDATE" = 0 ]; then
@@ -95,7 +97,7 @@ for r in rels:
         if a["name"].endswith(".whl"):
             print(a["browser_download_url"]); sys.exit(0)
 ' "$1" || true; }
-WHL=$(release_wheel "$TW_CHANNEL")
+if [ -n "$TW_WHEEL" ]; then WHL="$TW_WHEEL"; else WHL=$(release_wheel "$TW_CHANNEL"); fi
 if [ -n "$WHL" ]; then
   "$APP_DIR/venv/bin/pip" install -q --upgrade "$WHL"
   "$APP_DIR/venv/bin/pip" install -q --force-reinstall --no-deps "$WHL"
@@ -150,6 +152,13 @@ EOF
 chmod +x /usr/local/bin/tagwerk-uninstall
 # wie bei den Proxmox-Community-Scripts: „update“ im Container
 [ -e /usr/bin/update ] || ln -s /usr/local/bin/tagwerk-update /usr/bin/update
+
+# Raspberry-Pi-Image: nur einrichten – Zertifikat, Schlüssel und Einrichtungscode entstehen beim ersten Start auf dem Pi
+if [ -n "$TW_IMAGE" ]; then
+  systemctl enable tagwerk-server >/dev/null 2>&1 || ln -sf "$UNIT" /etc/systemd/system/multi-user.target.wants/tagwerk-server.service
+  msg_ok "Tagwerk Server $VER für das Image vorbereitet"
+  exit 0
+fi
 
 as_tw(){ runuser -u tagwerk -- env TAGWERK_DATA="$DATA_DIR" TAGWERK_TLS="$TW_TLS" "$APP_DIR/venv/bin/tagwerk-server" "$@"; }
 [ "$TW_TLS" = 1 ] && as_tw --print-fingerprint >/dev/null

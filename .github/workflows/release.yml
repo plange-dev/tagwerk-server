@@ -40,6 +40,10 @@ jobs:
     needs: test
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      channel: ${{ steps.ver.outputs.channel }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -83,6 +87,10 @@ jobs:
           pip install build
           python -m build
           ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: dist/*.whl
 
       - name: Änderungen zusammenstellen
         env:
@@ -132,3 +140,30 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=${{ steps.ver.outputs.channel }}
           cache-to: type=gha,mode=max,scope=${{ steps.ver.outputs.channel }}
+
+  # Fertiges SD-Karten-Image für den Raspberry Pi (Raspberry Pi OS Lite 64 Bit + Tagwerk Server)
+  pi-image:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: dist
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Werkzeuge
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq parted e2fsprogs xz-utils
+      - name: Image bauen
+        run: |
+          OUT="tagwerk-server-pi-${{ needs.release.outputs.version }}${{ needs.release.outputs.channel == 'nightly' && '-nightly' || '' }}.img.xz"
+          sudo pi/build-image.sh dist/*.whl "${{ needs.release.outputs.channel }}" "$OUT"
+          echo "OUT=$OUT" >> "$GITHUB_ENV"
+      - name: An das Release hängen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.release.outputs.tag }}" "$OUT" "$OUT.sha256" --clobber -R "${{ github.repository }}"
+

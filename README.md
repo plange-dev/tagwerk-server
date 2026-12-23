@@ -54,12 +54,28 @@ Images für **amd64** und **arm64** (Raspberry Pi 3/4/5 mit 64-Bit-System, Synol
 Daten liegen in `./data`. Update: `docker compose pull && docker compose up -d`.
 
 ### 3. Raspberry Pi
+**Fertiges SD-Karten-Image** (Raspberry Pi 3, 4, 5 und Zero 2 W, 64 Bit):
+1. Unter [Releases](https://github.com/plange-dev/tagwerk-server/releases) die Datei `tagwerk-server-pi-….img.xz` laden.
+2. Im **Raspberry Pi Imager** „Eigenes Image verwenden“ wählen und auf die SD-Karte schreiben.
+   Dort kannst du auch WLAN, Benutzer und SSH einstellen.
+3. Karte in den Pi stecken, starten, 1–2 Minuten warten.
+4. Im Browser `https://tagwerk.local:5232/admin/` öffnen. Den **Einrichtungscode** findest du in der Datei
+   `TAGWERK-SERVER.txt` auf der SD-Karte (am PC lesbar) oder nach dem Anmelden per SSH.
+
+Update: `sudo update`. Tailscale für den Zugriff von unterwegs: `sudo tagwerk-tailscale`.
+
 **Mit vorhandenem Raspberry Pi OS** (oder Debian/Ubuntu) – ein Befehl, mit derselben Auswahl
 „Standard“ oder „Anpassen“ (Port, HTTPS, Administrator, Tailscale) im Terminal:
 ```bash
 sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/plange-dev/tagwerk-server/main/install/install-debian.sh)"
 ```
-Update: `sudo tagwerk-update`. Ein **fertiges SD-Karten-Image** für den Raspberry Pi Imager folgt.
+Update: `sudo tagwerk-update`.
+
+## Geteilte Kalender
+Als Administrator legst du in der Verwaltung unter **Geteilte Kalender** einen gemeinsamen Kalender,
+eine Aufgabenliste oder ein Adressbuch an – z. B. „Familie“. Für jeden Benutzer wählst du
+*kein Zugriff*, *nur lesen* oder *lesen und schreiben*. Mitglieder sehen ihn in der Tagwerk-App
+(und in jeder anderen CalDAV-App) bei ihren Kalendern.
 
 ## Versionen: Stabil und Nightly
 Wie bei der App gibt es zwei Kanäle mit eigenen Versionsnummern:

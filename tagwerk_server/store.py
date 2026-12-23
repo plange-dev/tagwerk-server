@@ -26,6 +26,7 @@ class Store:
         self.cert = os.path.join(self.tls_dir, "cert.pem")
         self.key = os.path.join(self.tls_dir, "key.pem")
         self.token_path = os.path.join(self.dir, "setup-token")
+        self.shared_dir = os.path.join(self.dir, "shared")
         os.makedirs(self.collections, exist_ok=True)
         os.makedirs(self.tls_dir, exist_ok=True)
         if not os.path.exists(self.htpasswd):
@@ -44,6 +45,7 @@ class Store:
             "secret": secrets.token_hex(32),
             "admins": [],
             "cors_origins": ["https://plange-dev.github.io", "https://localhost", "http://localhost"],
+            "shared": {},
         }
         for k, v in defaults.items():
             if k not in cfg:
@@ -167,6 +169,8 @@ class Store:
             users.pop(user)
             self._write_users(users)
             self.cfg["admins"] = [x for x in self.cfg["admins"] if x != user]
+            for sh in self.cfg.get("shared", {}).values():
+                sh.get("members", {}).pop(user, None)
             self.save()
         if with_data:
             p = os.path.join(self.collections, "collection-root", user)
@@ -200,10 +204,101 @@ class Store:
         if os.path.isdir(base):
             for slug in os.listdir(base):
                 d = os.path.join(base, slug)
-                if os.path.isdir(d) and not slug.startswith("."):
+                if os.path.isdir(d) and not slug.startswith(".") and not os.path.islink(d):
                     cals += 1
                     items += sum(1 for x in os.listdir(d) if not x.startswith("."))
         return cals, items
+
+    # ---------- Geteilte Kalender ----------
+    SHARED_KINDS = {
+        "both": {"tag": "VCALENDAR", "C:supported-calendar-component-set": "VEVENT,VTODO"},
+        "events": {"tag": "VCALENDAR", "C:supported-calendar-component-set": "VEVENT"},
+        "tasks": {"tag": "VCALENDAR", "C:supported-calendar-component-set": "VTODO"},
+        "contacts": {"tag": "VADDRESSBOOK"},
+    }
+
+    def shared(self):
+        return self.cfg.setdefault("shared", {})
+
+    def shared_perm(self, user, sid):
+        sh = self.cfg.get("shared", {}).get(sid)
+        if not sh:
+            return None
+        p = sh.get("members", {}).get(user)
+        return p if p in ("r", "rw") else None
+
+    def shared_create(self, name, kind, color, members):
+        name = " ".join((name or "").split())[:60]
+        if not name:
+            raise ValueError("Bitte einen Namen eingeben.")
+        if kind not in self.SHARED_KINDS:
+            raise ValueError("Unbekannte Art.")
+        base = re.sub(r"[^a-z0-9]+", "-", name.lower().translate(str.maketrans("äöüß", "aous"))).strip("-")[:24] or "kalender"
+        sid = f"geteilt-{base}-{secrets.token_hex(2)}"
+        props = dict(self.SHARED_KINDS[kind], **{"D:displayname": name})
+        if kind != "contacts":
+            props["ICAL:calendar-color"] = color or "#7B52C7"
+        d = os.path.join(self.shared_dir, sid)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, ".Radicale.props"), "w", encoding="utf-8") as f:
+            json.dump(props, f, ensure_ascii=False)
+        with _lock:
+            self.shared()[sid] = {"members": self._clean_members(members)}
+            self.save()
+        self.apply_shared()
+        return sid, name
+
+    def _clean_members(self, members):
+        users = set(self.users())
+        return {u: p for u, p in (members or {}).items() if u in users and p in ("r", "rw")}
+
+    def shared_set_members(self, sid, members):
+        with _lock:
+            if sid not in self.shared():
+                raise ValueError("Diesen geteilten Kalender gibt es nicht (mehr).")
+            self.shared()[sid]["members"] = self._clean_members(members)
+            self.save()
+        self.apply_shared()
+
+    def shared_delete(self, sid):
+        with _lock:
+            if sid not in self.shared():
+                raise ValueError("Diesen geteilten Kalender gibt es nicht (mehr).")
+            self.shared().pop(sid)
+            self.save()
+        self.apply_shared()
+        d = os.path.join(self.shared_dir, sid)
+        if os.path.isdir(d) and not os.path.islink(d):
+            shutil.rmtree(d)
+
+    def shared_meta(self, sid):
+        try:
+            with open(os.path.join(self.shared_dir, sid, ".Radicale.props"), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def shared_count(self, sid):
+        d = os.path.join(self.shared_dir, sid)
+        return sum(1 for x in os.listdir(d) if not x.startswith(".")) if os.path.isdir(d) else 0
+
+    def apply_shared(self):
+        """Verknüpfungen in den Kalenderordnern der Mitglieder anlegen bzw. entfernen."""
+        root = os.path.join(self.collections, "collection-root")
+        shared = self.cfg.get("shared", {})
+        with _lock:
+            for user in self.users():
+                home = os.path.join(root, user)
+                os.makedirs(home, exist_ok=True)
+                for name in os.listdir(home):
+                    p = os.path.join(home, name)
+                    if name.startswith("geteilt-") and os.path.islink(p) and user not in shared.get(name, {}).get("members", {}):
+                        os.unlink(p)
+                for sid, sh in shared.items():
+                    p = os.path.join(home, sid)
+                    target = os.path.join(self.shared_dir, sid)
+                    if user in sh.get("members", {}) and os.path.isdir(target) and not os.path.lexists(p):
+                        os.symlink(os.path.relpath(target, home), p)
 
     # ---------- TLS ----------
     def ensure_cert(self):
